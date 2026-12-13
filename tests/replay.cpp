@@ -44,7 +44,7 @@ static void variations(const std::string& dir, const std::string& name) {
 }
 
 static void games(const std::string& dir, const std::string& file, int expected, bool frozen) {
-    std::ifstream games(dir + "/results/" + file);
+    std::ifstream games(dir + "/" + file);
     std::ifstream openings(dir + "/openings-50.usi");
     std::string line, reason, usi, opening, sequence;
     std::set<std::string> starts;
@@ -111,8 +111,9 @@ int main(int argc, char** argv) try {
     Zobrist::init();
     variations(argv[1], "build-10");
     variations(argv[1], "build-11");
-    games(argv[1], "games.usi", 32, false);
-    games(argv[1], "games-100.usi", 100, true);
+    games(argv[1], "results/games.usi", 32, false);
+    games(argv[1], "results/games-100.usi", 100, true);
+    games(argv[1], "../research/king-safety/games-100.usi", 100, true);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

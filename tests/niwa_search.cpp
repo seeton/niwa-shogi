@@ -3,6 +3,7 @@
 #include "movegen.hpp"
 #include "search.hpp"
 #include <algorithm>
+#include <climits>
 #include <iostream>
 #include <stdexcept>
 
@@ -39,6 +40,15 @@ static Move bounded(Board& board, const std::vector<Move>& excluded) {
 }
 
 int main(int argc, char** argv) try {
+    for (int left : {0, 1, 2, 7, 19, 20, 21, 60, 120, 10000, INT_MAX}) {
+        for (int extra : {0, 1, 1000, INT_MAX}) {
+            for (int byoyomi : {0, 1, 10, 30000, INT_MAX}) {
+                const auto budget = compute_time_budget(left, extra, byoyomi, 63, .5);
+                REQUIRE(0 < budget.soft_ms && budget.soft_ms <= budget.hard_ms);
+                REQUIRE(budget.hard_ms <= std::max<int64_t>(1, int64_t(left) + byoyomi));
+            }
+        }
+    }
     Zobrist::init();
     set_num_threads(1);
     set_tt_size_mb(16);
@@ -77,6 +87,30 @@ int main(int argc, char** argv) try {
     REQUIRE(is_move_legal(board, usi_to_move("G*2b"), false));
     board.do_move(usi_to_move("G*2b"));
     REQUIRE(is_checkmate(board));
+    // Game 7 of the frozen series: taking the rook loses to a gold drop.
+    // Game 60 illustrates a non-capturing promotion with the same risk.
+    auto check_exchange = [&](const char* sfen, const char* lose, const char* reply) {
+        REQUIRE(board.parse_sfen(sfen));
+        REQUIRE(!board.in_check());
+        const Move unsafe = usi_to_move(lose);
+        REQUIRE(is_move_legal(board, unsafe, false));
+        board.do_move(unsafe);
+        REQUIRE(is_move_legal(board, usi_to_move(reply), board.in_check()));
+        board.do_move(usi_to_move(reply));
+        REQUIRE(is_checkmate(board));
+        board.undo_move(usi_to_move(reply));
+        board.undo_move(unsafe);
+        search_clear_game_state();
+        for (int pass = 0; pass < 2; ++pass) {
+            Move selected = MOVE_NONE;
+            negamax(board, 0, -INF, INF, 0, &selected);
+            REQUIRE(selected != unsafe);
+        }
+    };
+    check_exchange("2g3B1l/3s3g1/+R2n1pPsp/pP3k3/1p1pp4/1R1N1PL2/P2PPS+n1P/4K4/L1S5L w GN4Pbgp 116",
+                   "8e8f", "G*5d");
+    check_exchange("kns2R2l/8n/+B2pg2pp/2p1p1p2/3P2sP1/1SP1P1n2/1K2S1N1P/1b2G1R2/1+l6L w 2G2Pl5p 138",
+                   "8h7i+", "G*9b");
     std::cout << "Bounded search, PV replay, exclusions and repetition passed\n";
 } catch (const std::exception& e) {
     std::cerr << "niwa_search: " << e.what() << '\n';

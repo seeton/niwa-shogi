@@ -1,5 +1,7 @@
 # 棋譜の庭の将棋探索エンジン
 
+このブランチでは [1手詰みの見落としと対局成績](research/king-safety/README.md) を調べています。ビルド11との比較、新しい100局の棋譜、再検証の手順を掲載しました。
+
 [shogiAI](https://github.com/koduma/shogiAI/tree/53efd2c9ad64065270b3d3310ea5284c87a4964a) をベースにした C++17 のエンジンです。[USI 実行ファイル](src/main.cpp) と [C API](src/NiwaEngine.h) が同じ探索・局面評価処理を使います。ビルド10と11の差分は `git diff build-10 build-11 -- src tests` で確認できます。
 
 ## ビルド11の変更点
@@ -29,7 +31,7 @@ cmake --build build --parallel 1
 (cd build && ctest -j1 --output-on-failure)
 ```
 
-評価ファイルを指定した場合は USI 起動、盤面、記録の再生、評価関数、探索、C API の6テストが実行されます。指定を省略した新規ビルドでは USI 起動、盤面、記録の再生の3テストを実行します。
+評価ファイルを指定した場合は USI 起動、盤面、記録の再生、評価関数、探索、C API、2組の静止探索検査の計8テストが実行されます。指定を省略した新規ビルドでは USI 起動、盤面、記録の再生の3テストを実行します。
 
 USI の場合は `./build/shogi_engine` に次のコマンドを順に送り、`isready` の応答で両ファイルの読み込みを確認します。最終行の送信後、`bestmove` を受け取ってから `quit` で終了します。
 

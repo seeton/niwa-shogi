@@ -1,0 +1,52 @@
+{
+  "script": "8acaa12b1a01ab829b3bb166e3bb2c2a55d1f2c3ef6dce84038c6f9ac7147ba8",
+  "node": "v25.9.0",
+  "tsshogi": {
+    "board.cjs": "181e2f30ab4b6d7f40bbcaa816c25a49220ac615e8ac0712c20b5f416fa26a2a",
+    "color.cjs": "da9663bb20e785dda25a79bfdc667e402a052128b4a917274858ea8156cba48f",
+    "csa.cjs": "7fe80c01c488235267efd53984b5cbdb74ea5c93b317b839d2595237628ef15a",
+    "detect.cjs": "16170c28a92289df8827bc5b9c7c55a1a8d4949fab8843d009978ccf55236e1a",
+    "direction.cjs": "117f9675ae0296aba11224a72b6e2a952954d551ae135b3a754f23bbcb742772",
+    "errors.cjs": "359ce0df884fd8410be277d22c12997fe052162fabde7f1cea293ade16ec9bc2",
+    "hand.cjs": "19606d0aa77820f728ef3c14b2c93c2c954c2104d7b94d64d9408eb8aa96bdbf",
+    "helpers/string.cjs": "aa9004c326c23aefa35af877a3a2a69bfaf2ff0bc360f273e192ca63e016ca7d",
+    "helpers/time.cjs": "3fcfba7294aebe875c26643e116517762a178fadc615bfc5303edb826b4dd7e4",
+    "index.cjs": "4539eb8d8d69f7fbc384d028d9d92da43a8f777c48bf798c9d27588dc26e05fb",
+    "jkf.cjs": "f414e11556730a6d5fc3c0f9ae323f5cb4509dbd0cb4355a2962085317f22975",
+    "kakinoki.cjs": "d08c7f49840f09c8ca467e2370982efc8f86b072b7e7c0be2b7c2a996a2e4f0e",
+    "move.cjs": "664ba25ccb911f098fb305d4a577f42c5e6e8f930e1de7c5c07b97ec665eb3a0",
+    "piece.cjs": "bceb6d4623b643918016b0d71940bae2fffeba48ed42101f290447d3d187e1a1",
+    "position.cjs": "b7f8c38a16dc9db5585c79f18884214f76c91e652f79d1ecaf972c0e38f9d42c",
+    "record.cjs": "67b3b10052a9176c3b6baece2657d5dc13b07dfc6550086bf2d7a503196d32fd",
+    "square.cjs": "f614c60c84e48d48b9c0923e072da04371900f0ff106cf29034bb49ee4bbf2bd",
+    "text.cjs": "30a63e4a7ebf82bc54d3c5e2229668392ebd83968f3b04882ba2dacb87985c19"
+  },
+  "options": "Threads 1\nUSI_Hash 16\nBookFile no_book\nPvInterval 0\n",
+  "openings": [
+    "7g7f 3c3d 5g5f 8c8d 2h5h 8d8e 8h7g 5a4b 6g6f 1c1d 1g1f 4b3b 5i4h 5c5d 4h3h 4a4b 3h2h 7a6b 5h7h 6c6d 7i6h 6d6e",
+    "7g7f 3c3d 6g6f 8c8d 7i7h 8d8e 8h7g 3a3b 2g2f 3b3c 7h6g 5c5d 3i3h 4a3b 4g4f 7c7d 6i7h 7a7b",
+    "7g7f 3c3d 6g6f 3d3e 8h7g 8b3b 2h8h 5a6b 7i7h 3b3d 4i3h 9c9d 8g8f 3e3f 3i4h 7a7b 7h6g",
+    "7g7f 3c3d 6g6f 3d3e 8h7g 8b3b 2h8h 5a6b 4i3h 3e3f 3i4h 3a4b 8g8f 3f3g+ 3h3g 7a7b 7i7h 7c7d",
+    "2g2f 8c8d 7g7f 8d8e 8h7g 4a3b 7i8h 3c3d 6i7h 2b7g+ 8h7g 3a2b 9g9f 9c9d 1g1f 1c1d 3i3h",
+    "5g5f 3c3d 2h5h 5a4b 1g1f 1c1d 7g7f 7a6b 5f5e 8c8d 5i4h 6a5b 8h7g 7c7d 4h3h 4b3b 3h2h 3a4b 7i6h 6b7c 6h5g 7c6d 5g5f",
+    "7g7f 3c3d 2g2f 4c4d 7i6h 3a4b 5g5f 5c5d 6h5g 4b4c 8h7g 7a6b 2h8h 7c7d 5i4h 8a7c 5g6f 6c6d 8h7h 6d6e 6f5g",
+    "2g2f 8c8d 2f2e 8d8e 6i7h 4a3b 3i3h 7a7b 1g1f 1c1d 5i6h 5a5b 7g7f 8e8f 8g8f 8b8f 3g3f 3c3d 2i3g 8f8d",
+    "7g7f 8c8d 6g6f 3c3d 7i6h 8d8e 8h7g 6a5b 6i7h 3a4b 2g2f 5c5d 3i4h 4a3b 2f2e 4b3c 4g4f 7c7d 3g3f 9c9d 9g9f 5a4a 4h4g 7a7b 2i3g 7b7c 6h6g 2b3a 4i4h 7d7e 7f7e 7c8d",
+    "7g7f 3c3d 6g6f 3d3e 8h7g 8b3b 2h8h 5a6b 4i3h 3e3f 3i4h 3a4b 8g8f 3f3g+ 3h3g 7a7b 7i7h 7c7d 7h6g 7b7c 4g4f 4c4d 6i5h 4b4c 8f8e 4a5b",
+    "7g7f 3c3d 2g2f 4c4d 4i5h 8b4b 9g9f 9c9d 3i4h 2b3c 5i6h 7a7b 7i7h 5a6b 2f2e 6b7a 8h6f 7a8b 8g8f 4b5b 6h7i 3a4b 5g5f 5c5d 6f7g 4b5c 7i8h 7c7d",
+    "2g2f 8c8d 2f2e 8d8e 6i7h 4a3b 1g1f 7a7b 3i3h 1c1d 5i6h 5a4b 7g7f 8e8f 8g8f 8b8f 2e2d 2c2d 2h2d P*2c 2d2f 3c3d P*8g 8f8c 3g3f 7c7d 3h3g 8a7c 3g4f",
+    "7g7f 3c3d 2g2f 4c4d 2f2e 2b3c 4i5h 8b2b 9g9f 9c9d 5i6h 5a6b 3i4h 6b7b 7i7h 3a4b 3g3f 4a5b 8g8f 7b8b 7h8g 5c5d 2i3g 4b5c 5g5f 9a9b"
+  ],
+  "playMs": 100,
+  "maxPlies": 200,
+  "shard": 0,
+  "engines": {
+    "Y": "5adb19bf3eeaa5eda104bbd3059e7af12ba6e96fb2bde7cfd9b9145dc524d9ef",
+    "K": "9e13a03fd7aa803aae4bd10db8ee5d7d3caefc62eeb372d069fc94e4752c6db0"
+  },
+  "eval": {
+    "nn.bin": "45323c65135da65d6c2c364eea93a5af6a285c27ebfb07eab4afbe737ef74508",
+    "progress.bin": "a2d18f0564639c945b5d6469e9b437cd64a526ad4fbcef02ab1d8f547d08e5f1",
+    "eval_options.txt": "7c34b2222d30e2dae828d583dce5973b4a96dc4af427ec2ff174e1df63a57ed7"
+  }
+}

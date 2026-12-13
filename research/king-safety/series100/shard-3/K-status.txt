@@ -1,0 +1,2 @@
+info string SFNN NNUE loaded from <project>/engine/eval/nn.bin [auto] [arch=ModelType=SFNNWithoutPsqt;Features=K-A2(Friend)[1791->4096x2],Network=SFNN-4096{LayerStack=8}] [progress=<project>/engine/eval/progress.bin] [FV_SCALE=24] [family=SFNN_NNUE] [Threads=1, nodelimit=0]
+readyok

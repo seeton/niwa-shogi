@@ -8,7 +8,8 @@
 #include <sstream>
 int main(int argc, char** argv) {
     if(argc!=3) return 1;
-    const int ms = std::stoi(argv[2]);
+    const bool fixed_nodes = std::string(argv[2]) == "--120k";
+    const int ms = fixed_nodes ? 1 : std::stoi(argv[2]);
     if(ms<1 || ms>5000) return 2;
     Zobrist::init();
     set_num_threads(1);
@@ -23,7 +24,9 @@ int main(int argc, char** argv) {
         search_clear_game_state();
         SearchInfo last;
         auto start = std::chrono::steady_clock::now();
-        auto best=iterative_deepening(b,ms,[&](const SearchInfo& info){last=info;});
+        auto record = [&](const SearchInfo& info){last=info;};
+        auto best = fixed_nodes ? iterative_deepening_timed(b, {0,0}, record, {}, MAX_DEPTH, 120000)
+                                : iterative_deepening(b, ms, record);
         auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
         if(!best || last.pv.empty() || last.pv[0]!=best) return 5;
         auto stats=last_search_stats();

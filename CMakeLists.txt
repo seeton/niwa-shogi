@@ -89,6 +89,12 @@ if(BUILD_TESTING)
     # optional CMake path is passed only to tests requiring this network.
     if(SHOGIAI_EVAL_DIR)
         get_filename_component(eval_dir "${SHOGIAI_EVAL_DIR}" ABSOLUTE)
+        add_test(NAME horizon COMMAND horizon "${eval_dir}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/bench/results/games-100.usi")
+        set_tests_properties(horizon PROPERTIES LABELS "niwa;nnue" RESOURCE_LOCK niwa_weights)
+        add_test(NAME horizon_trial COMMAND horizon "${eval_dir}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/research/king-safety/games-100.usi")
+        set_tests_properties(horizon_trial PROPERTIES LABELS "niwa;nnue" RESOURCE_LOCK niwa_weights)
         foreach(weight IN ITEMS nn.bin progress.bin)
             if(NOT EXISTS "${eval_dir}/${weight}" OR IS_DIRECTORY "${eval_dir}/${weight}")
                 message(FATAL_ERROR "SHOGIAI_EVAL_DIR must contain ${weight}: ${eval_dir}")

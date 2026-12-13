@@ -1574,11 +1574,9 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         }
         if (stand_pat > alpha) alpha = stand_pat;
 
-        // At a PV leaf a king escape or interposition can leave a quiet
-        // drop mate. Detect it without extending arbitrary quiet check trees.
-        const bool after_evasion = is_pv && !board.history_.empty() &&
-                                    board.history_.back().checkers_before;
-        if ((qply == 0 || after_evasion) && alpha < MATE_VALUE - (ply + 1)) {
+        // Any exchange can abandon the last defender. Even deep in a
+        // capture sequence a quiet mating drop can refute the entire line.
+        if (alpha < MATE_VALUE - (ply + 1)) {
             Move mate_m = MOVE_NONE;
             if (find_mate_1ply(board, &mate_m)) {
                 const int mscore = MATE_VALUE - (ply + 1);
@@ -2132,13 +2130,19 @@ int compute_allotted_ms(int my_time_ms, int byoyomi_ms) {
 
 TimeBudget compute_time_budget(int my_time_ms, int my_inc_ms, int byoyomi_ms,
                                int game_ply, double game_progress) {
-    constexpr int SAFETY_MS = 50;
-    if (my_time_ms <= 0 && byoyomi_ms > 0) {
-        int hard = std::max(20, std::min(byoyomi_ms - SAFETY_MS, byoyomi_ms * 92 / 100));
-        return {hard * 85 / 100, hard};
-    }
-    if (my_time_ms <= 0 && my_inc_ms <= 0) {
-        return {1500, 2000};
+    // A zero hard limit is reserved for an explicitly unlimited search.
+    // The increment is earned after moving and cannot extend this deadline.
+    const int64_t main_ms = std::max(0, my_time_ms);
+    const int64_t increment = std::max(0, my_inc_ms);
+    const int64_t overtime = std::max(0, byoyomi_ms);
+    const int64_t remaining = main_ms + overtime;
+    if (remaining <= 1) return {1, 1};
+    const int64_t ceiling = std::min<int64_t>(INT_MAX, remaining);
+    const int64_t floor_ms = std::min<int64_t>(20, ceiling);
+    const int64_t avail = std::max(floor_ms, ceiling - 50);
+    if (!main_ms) {
+        const int64_t hard = std::max(floor_ms, std::min(avail, overtime * 92 / 100));
+        return {int(hard * 85 / 100), int(hard)};
     }
 
     int mtg = std::max(24, 44 - game_ply / 6);
@@ -2151,11 +2155,11 @@ TimeBudget compute_time_budget(int my_time_ms, int my_inc_ms, int byoyomi_ms,
         }
     }
 
-    const int avail = std::max(20, my_time_ms + byoyomi_ms - SAFETY_MS);
-    int soft = static_cast<int>((my_time_ms / mtg + my_inc_ms * 3 / 4 + byoyomi_ms * 2 / 3) * phase_boost);
-    int hard = std::min(avail, std::max(soft * 3, my_time_ms / 8 + byoyomi_ms * 9 / 10));
-    soft = std::clamp(soft, 20, hard);
-    return {soft, hard};
+    const int64_t target = static_cast<int64_t>(
+        (main_ms / mtg + increment * 3 / 4 + overtime * 2 / 3) * phase_boost);
+    const int64_t hard = std::clamp(std::max(target * 3, main_ms / 8 + overtime * 9 / 10),
+                                    floor_ms, avail);
+    return {int(std::clamp(target, floor_ms, hard)), int(hard)};
 }
 
 int negamax(Board& board, int depth, int alpha, int beta, int ply, Move* first) {

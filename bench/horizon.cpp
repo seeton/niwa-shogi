@@ -12,7 +12,6 @@ static Move mating_reply(Board& b) {
     MoveList answers;
     generate_legal_moves(b, answers);
     for (Move m : answers) {
-        if (!move_gives_check(b, m)) continue;
         b.do_move(m);
         const bool wins = is_checkmate(b);
         b.undo_move(m);

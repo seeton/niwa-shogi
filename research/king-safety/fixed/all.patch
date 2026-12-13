@@ -1,0 +1,18 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1574,11 +1574,10 @@
+         }
+         if (stand_pat > alpha) alpha = stand_pat;
+
+-        // At a PV leaf a king escape or interposition can leave a quiet
+-        // drop mate. Detect it without extending arbitrary quiet check trees.
+-        const bool after_evasion = is_pv && !board.history_.empty() &&
+-                                    board.history_.back().checkers_before;
+-        if ((qply == 0 || after_evasion) && alpha < MATE_VALUE - (ply + 1)) {
++        // A capture can abandon the last defender even when the previous
++        // move wasn't check. Do not accept that exchange as a PV improvement
++        // before looking for an immediate mating reply.
++        if (alpha < MATE_VALUE - (ply + 1)) {
+             Move mate_m = MOVE_NONE;
+             if (find_mate_1ply(board, &mate_m)) {
+                 const int mscore = MATE_VALUE - (ply + 1);

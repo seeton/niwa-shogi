@@ -1,0 +1,49 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1061,13 +1061,20 @@
+     // Compact once instead of running selection sort over up to hundreds
+     // of quiet drops that the caller will immediately discard. Preserve
+     // checks and the LMP history exception. Tactical stages are untouched.
++    bool keep_reply(Move m) const {
++        if (quiet_history_score(w_, us_, m) > 1024) return true;
++        if (prev1_ctx_ < 0) return false;
++        const int ctx = side_move_ctx_key(board_, m);
++        return cont_history_lookup(w_, prev1_ctx_, ctx, 1) > 1024;
++    }
++
+     void filter_late_quiets(bool futility) {
+         if (stage_ != ST_QUIET || filtered_ || end_idx_ - cur_idx_ < 8) return;
+         filtered_ = true;
+         int kept = cur_idx_;
+         for (int i = cur_idx_; i < end_idx_; ++i) {
+             const Move m = scored_[i].move;
+-            if ((!futility && quiet_history_score(w_, us_, m) > 1024) ||
++            if ((!futility && keep_reply(m)) ||
+                 move_gives_check(board_, m)) {
+                 scored_[kept++] = scored_[i];
+             }
+@@ -1337,7 +1344,7 @@
+
+             // 9a. Late Move Pruning (LMP)
+             if (!is_tactical && depth <= 4 && searched_quiet_count >= lmp_threshold &&
+-                quiet_history_score(w, us, m) <= 1024) {
++                !picker.keep_reply(m)) {
+                 if (gives_check) {
+                     ++w.checking_move_selectivity_skips;
+                 } else {
+@@ -1574,11 +1581,10 @@
+         }
+         if (stand_pat > alpha) alpha = stand_pat;
+
+-        // At a PV leaf a king escape or interposition can leave a quiet
+-        // drop mate. Detect it without extending arbitrary quiet check trees.
+-        const bool after_evasion = is_pv && !board.history_.empty() &&
+-                                    board.history_.back().checkers_before;
+-        if ((qply == 0 || after_evasion) && alpha < MATE_VALUE - (ply + 1)) {
++        // A capture can abandon the last defender even when the previous
++        // move wasn't check. Do not accept that exchange as a PV improvement
++        // before looking for an immediate mating reply.
++        if ((qply == 0 || is_pv) && alpha < MATE_VALUE - (ply + 1)) {
+             Move mate_m = MOVE_NONE;
+             if (find_mate_1ply(board, &mate_m)) {
+                 const int mscore = MATE_VALUE - (ply + 1);
