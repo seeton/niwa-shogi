@@ -2158,7 +2158,7 @@ TimeBudget compute_time_budget(int my_time_ms, int my_inc_ms, int byoyomi_ms,
     return {soft, hard};
 }
 
-int negamax(Board& board, int depth, int alpha, int beta, int ply) {
+int negamax(Board& board, int depth, int alpha, int beta, int ply, Move* first) {
     ensure_tt_initialized();
     ensure_workers_allocated(1);
     prepare_eval_threads(1);
@@ -2168,6 +2168,8 @@ int negamax(Board& board, int depth, int alpha, int beta, int ply) {
     }
     SearchWorker& w0 = *g_workers[0];
     const int res = search(w0, board, depth, alpha, beta, ply);
+    if (first) *first = ply >= 0 && ply < MAX_PLY && w0.pv_len[ply] > ply
+        ? w0.pv[ply][ply] : MOVE_NONE;
     w0.publish_counters();
     collect_search_stats(1);
     return res;

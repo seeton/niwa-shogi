@@ -108,6 +108,6 @@ Move iterative_deepening_timed(Board& board, TimeBudget budget,
                                const std::vector<Move>& excluded_roots = {});
 
 // Single-depth negamax alpha-beta (exposed for testing)
-int negamax(Board& board, int depth, int alpha, int beta, int ply);
+int negamax(Board& board, int depth, int alpha, int beta, int ply, Move* first = nullptr);
 
 SearchStats last_search_stats();

@@ -53,6 +53,9 @@ target_link_libraries(shogi_core PUBLIC Threads::Threads)
 add_executable(shogi_engine src/main.cpp)
 target_link_libraries(shogi_engine PRIVATE shogi_core)
 
+add_executable(horizon bench/horizon.cpp)
+target_link_libraries(horizon PRIVATE shogi_core)
+
 add_executable(niwa_timed bench/timed.cpp)
 target_link_libraries(niwa_timed PRIVATE shogi_core)
 
