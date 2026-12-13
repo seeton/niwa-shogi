@@ -1,0 +1,13 @@
+/build*/
+/eval/
+*.bin
+*.o
+*.a
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+.env*
