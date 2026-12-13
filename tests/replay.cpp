@@ -43,9 +43,10 @@ static void variations(const std::string& dir, const std::string& name) {
     require(count == 48 && !std::getline(results, row), "wrong result count");
 }
 
-static void games(const std::string& dir) {
-    std::ifstream games(dir + "/results/games.usi");
-    std::string line, reason, usi, opening;
+static void games(const std::string& dir, const std::string& file, int expected, bool frozen) {
+    std::ifstream games(dir + "/results/" + file);
+    std::ifstream openings(dir + "/openings-50.usi");
+    std::string line, reason, usi, opening, sequence;
     std::set<std::string> starts;
     int count = 0, wins = 0, losses = 0;
     while (std::getline(games, line)) {
@@ -57,34 +58,52 @@ static void games(const std::string& dir) {
         Board b;
         b.set_startpos();
         int ply = 0;
+        std::string prefix;
         while (row >> usi) {
             require(b.repetition_result() == RepetitionResult::NONE, "move after repetition");
             play(b, usi);
+            if (ply < opening_length) prefix += (ply ? " " : "") + usi;
             if (++ply == opening_length) {
-                if (count % 2) require(opening == b.to_sfen(), "mismatched pair");
+                if (count % 2) require(sequence == prefix && opening == b.to_sfen(), "mismatched pair");
                 else {
+                    if (frozen) {
+                        require(bool(std::getline(openings, sequence)) && prefix == sequence,
+                                "unexpected opening");
+                        require(!b.in_check(), "opening ends in check");
+                    } else sequence = prefix;
                     opening = b.to_sfen();
-                    require(starts.insert(opening).second, "repeated opening");
+                    require(starts.insert(opening.substr(0, opening.rfind(' '))).second,
+                            "repeated opening");
                 }
             }
         }
         require(opening_length > 0 && ply >= opening_length && ply <= opening_length + 200,
                 "invalid game length");
         const char white = black == 'K' ? 'Y' : 'K';
+        const char mover = ply % 2 ? white : black;
+        const char opponent = ply % 2 ? black : white;
         if (reason == "resign") {
-            require(is_checkmate(b) && winner == (ply % 2 ? black : white), "bad mate");
+            require(is_checkmate(b) && winner == opponent, "bad mate");
+        } else if (reason == "win") {
+            require(b.niwa_can_declare_win() && winner == mover, "bad declaration");
+        } else if (reason == "perpetual-check") {
+            auto result = b.repetition_result();
+            require((result == RepetitionResult::SIDE_TO_MOVE_WINS && winner == mover) ||
+                    (result == RepetitionResult::SIDE_TO_MOVE_LOSES && winner == opponent),
+                    "bad perpetual check");
         } else if (reason == "repetition") {
             require(winner == '-' && b.repetition_result() == RepetitionResult::DRAW, "bad draw");
         } else {
             require(reason == "limit" && winner == '-' && ply == opening_length + 200 &&
-                    b.repetition_result() == RepetitionResult::NONE, "bad limit");
+                    b.repetition_result() == RepetitionResult::NONE && !has_no_moves(b),
+                    "bad limit");
         }
         wins += winner == 'K';
         losses += winner == 'Y';
         ++count;
     }
-    require(count == 32, "wrong game count");
-    std::cout << "32 games, W " << wins << " L " << losses << " D " << count - wins - losses << '\n';
+    require(count == expected && (!frozen || !std::getline(openings, line)), "wrong game count");
+    std::cout << count << " games, W " << wins << " L " << losses << " D " << count - wins - losses << '\n';
 }
 
 int main(int argc, char** argv) try {
@@ -92,7 +111,8 @@ int main(int argc, char** argv) try {
     Zobrist::init();
     variations(argv[1], "build-10");
     variations(argv[1], "build-11");
-    games(argv[1]);
+    games(argv[1], "games.usi", 32, false);
+    games(argv[1], "games-100.usi", 100, true);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

@@ -1,0 +1,12 @@
+info string read engine options, path = engine_options.txt
+info string engine option override. name = Threads , value = 1
+info string engine option override. name = USI_Hash , value = 16
+info string engine option override. name = BookFile , value = no_book
+info string engine option override. name = PvInterval , value = 0
+info string read engine options, path = eval/eval_options.txt
+info string engine option override. name = FV_SCALE , value = 24
+info string loading eval file : "<project>/experiments/engine/build/v11/series100/shard-3/baseline/./eval/nn.bin"
+info string loading progress file : "<project>/experiments/engine/build/v11/series100/shard-3/baseline/./eval/progress.bin"
+info string USI_Hash : Start clearing with 1 threads , size =  16[MB]
+info string USI_Hash : Finish clearing.
+readyok

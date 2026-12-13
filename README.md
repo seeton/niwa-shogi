@@ -76,7 +76,58 @@ python3 bench/pair.py build/old/niwa_timed build/niwa_timed "$EVAL" build/run-01
 
 計測中に停止した場合は、同じコマンドで完了した局面の次から再開できます。実行ファイル、評価ファイル、局面、持ち時間を変えた場合は新しい出力先を指定します。
 
-## やねうら王との短時間対局
+## やねうら王との追加100局
+
+2026年12月13日に、[先に固定した50局面](bench/openings-50.usi) から先後を交換して各2局を対戦しました。下の結果はこの100局だけの集計です。最初の32局は別表にしています。
+
+| ビルド11の手番 | 局数 | 勝ち | 負け | 千日手 | 200手打ち切り | 得点率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 先手 | 50 | 23 | 26 | 0 | 1 | 47% |
+| 後手 | 50 | 21 | 25 | 0 | 4 | 46% |
+| 合計 | 100 | 44 | 51 | 0 | 5 | 46.5% |
+
+同じ開始局面の2局を1組とすると、ビルド11が勝ち越したのは13組、互角が20組、負け越したのは17組でした。勝ち1点、負け0点、千日手と打ち切り各0.5点を用いています。先後2局を常に1組として復元抽出した得点率の95%区間は36.50%〜56.50%でした。乱数シードは20261213、反復は5,000回です。
+
+### 試験条件
+
+- 以前のビルド10とやねうら王の対局32局から、勝敗や評価値を参照せずに16〜32手目の局面を抽出しました。盤面・手番・持ち駒の同じ局面と王手のかかった局面を除外しました。元の棋譜が同じ組もあるため、上の区間は今回の出だしにおける目安です。
+- Apple M4 で両者とも同じつようら王11mini、1スレッド、置換表16 MiB、定跡なし、FV_SCALE 24 を使用しました。比較相手は [やねうら王 SFNN 10.00beta](https://github.com/yaneurao/YaneuraOu/tree/b5756a56ba2412f22ef3792c7e5618f875bea6f4) です。4組のプロセスで26、26、24、24局を分担しました。各プロセス組内では片方ずつ思考します。
+- 毎局 `isready` と `usinewgame` を送り、各手で `go infinite` の100ミリ秒後に `stop` を送って応答を待ちました。超過による時間切れ負けはありません。手順送信から応答までの実測値は以下の通りです。固定手順の後に200手進んだ時点で未決着なら打ち切ります。
+
+| エンジン | 応答回数 | 中央値 | 95パーセンタイル | 最大 |
+| --- | ---: | ---: | ---: | ---: |
+| ビルド11 | 5,894 | 101 ms | 102 ms | 134 ms |
+| やねうら王 | 5,890 | 101 ms | 102 ms | 203 ms |
+
+[全100局の棋譜](bench/results/games-100.usi) と [条件・応答時間を含む元記録](bench/results/series100) を保存しました。C++ の再生テストと tsshogi を使い、開始手順、手番、全着手、勝敗と終局の理由を照合しました。短い持ち時間の結果から、1手1.4秒の対局での棋力差や同等性までは分かりません。
+
+### 再集計する
+
+```sh
+python3 bench/match_stats.py bench/results/games-100.usi --expected-pairs 50
+python3 bench/merge.py bench/results/series100 | cmp - bench/results/games-100.usi
+```
+
+### 新しく100局試す
+
+上のビルド手順に加え、macOS、Node.js 22 以降、tsshogi 2.3.4、別途用意したやねうら王 SFNN の実行ファイルを使います。評価フォルダには2つの評価ファイルと、`FV_SCALE 24` の1行を記載した `eval_options.txt` を用意します。次の例では4グループを順次実行します。
+
+```sh
+set -e
+Y=/absolute/path/to/yaneuraou
+npm install --prefix build/js --no-save --ignore-scripts --no-audit --no-fund tsshogi@2.3.4
+export NODE_PATH="$PWD/build/js/node_modules"
+for i in 0 1 2 3
+do
+  node bench/match.cjs "$Y" build/shogi_engine "$EVAL" build/match-01 "$i"
+done
+python3 bench/merge.py build/match-01 > build/match-01.usi
+python3 bench/match_stats.py build/match-01.usi --expected-pairs 50
+```
+
+各対局終了時に進捗を保存します。同じ条件と出力先で再実行すると完了済みの局をスキップします。条件や実行ファイルを変える場合は出力先も変えてください。実時間で制御するため、同じ条件でも手順や勝敗は変動します。
+
+## やねうら王との最初の32局
 
 2026年12月13日、Apple M4 上で16種類の出だしを先後交代して対局しました。両者とも1スレッド、置換表16 MiB、つようら王11mini、FV_SCALE 24、定跡なしです。各局の前に `isready` と `usinewgame` を送り、各手で `go infinite` の100ミリ秒後に `stop` を送って応答を待ちました。勝敗はビルド11から見た結果です。
 
