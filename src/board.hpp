@@ -54,7 +54,6 @@ public:
     mutable bool     pin_info_valid_ = false;
 
     std::vector<StateInfo> history_;       // undo stack
-    std::vector<uint64_t>  pos_hashes_;    // all hashes seen (for repetition)
 
     Board();
     Board(const Board& o);
@@ -154,7 +153,6 @@ private:
         const auto& state = history_.back();
         history_heads_[state.hash & 255] = state.previous_in_bucket;
         history_.pop_back();
-        pos_hashes_.pop_back();
     }
     inline void put_piece_bb(Color c, PieceType pt, Square s) noexcept {
         const Bitboard b = Bitboards::SQ_BB[s];

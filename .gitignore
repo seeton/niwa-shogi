@@ -11,3 +11,4 @@
 *.p8
 *.pem
 .env*
+__pycache__/

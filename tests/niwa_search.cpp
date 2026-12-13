@@ -64,8 +64,21 @@ int main(int argc, char** argv) try {
     REQUIRE(negamax(board, 3, -INF, INF, 0) == -32000);
     board.do_move(usi_to_move("4c5c"));
     REQUIRE(negamax(board, 3, -INF, INF, 0) == 32000);
+    // The only legal evasion 1a2a permits G*2b. Even a frontier search
+    // must see this quiet mating drop, both cold and with a warm table.
+    REQUIRE(board.parse_sfen("8k/9/7K1/9/8L/9/9/9/9 w G 1"));
+    MoveList replies;
+    generate_legal_moves(board, replies);
+    REQUIRE(replies.size() == 1 && replies[0] == usi_to_move("1a2a"));
+    for (int depth : {0, 1, 0, 2}) {
+        REQUIRE(negamax(board, depth, -INF, INF, 0) == -MATE_VALUE + 2);
+    }
+    board.do_move(replies[0]);
+    REQUIRE(is_move_legal(board, usi_to_move("G*2b"), false));
+    board.do_move(usi_to_move("G*2b"));
+    REQUIRE(is_checkmate(board));
     std::cout << "Bounded search, PV replay, exclusions and repetition passed\n";
 } catch (const std::exception& e) {
-    std::cerr << "Search10Checks: " << e.what() << '\n';
+    std::cerr << "niwa_search: " << e.what() << '\n';
     return 1;
 }

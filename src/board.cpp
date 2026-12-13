@@ -22,6 +22,7 @@
 namespace Bitboards {
 
 Bitboard ALL_BB;
+Bitboard CHECK_SOURCES[COLOR_NB][SQUARE_NB][PT_NB];
 Bitboard SQ_BB[SQUARE_NB];
 Bitboard FILE_BB[FILE_NB];
 Bitboard RANK_BB[RANK_NB];
@@ -274,6 +275,24 @@ static void init_tables() {
         PSEUDO_BISHOP_BB[s] = BISHOP_ATTACK_TABLE[offset];
         offset += entries;
     }
+
+    // Empty-board upper bound for a move that gives direct check. Compute
+    // backwards from the enemy king, including every legal promotion zone.
+    // Pins and blockers are still checked against the live position.
+    for (Color us : {BLACK, WHITE}) {
+        for (Square king = 0; king < SQUARE_NB; ++king) {
+            for (PieceType pt : {PAWN, LANCE, KNIGHT, SILVER, GOLD}) {
+                const auto ordinary = attacks_from(~us, pt, king, {});
+                const auto promoted = is_promotable(pt) ? STEP_ATTACKS[~us][GOLD][king] : Bitboard{};
+                auto& mask = CHECK_SOURCES[us][king][pt];
+                for (Square from = 0; from < SQUARE_NB; ++from) {
+                    if (attacks_from(us, pt, from, {}).intersects(
+                        ordinary | (promoted & CAN_PROMOTE_TO_MASK[us][from])))
+                        mask |= SQ_BB[from];
+                }
+            }
+        }
+    }
 }
 
 void init() {
@@ -327,7 +346,6 @@ namespace Zobrist {
 Board::Board() {
     Zobrist::init();
     history_.reserve(256);
-    pos_hashes_.reserve(512);
     reset();
 }
 
@@ -342,7 +360,6 @@ Board::Board(const Board& o)
       checkers_(o.checkers_),
       pin_info_valid_(o.pin_info_valid_),
       history_(o.history_),
-      pos_hashes_(o.pos_hashes_),
       history_heads_(o.history_heads_) {
     std::memcpy(board_, o.board_, sizeof(board_));
     std::memcpy(hand_, o.hand_, sizeof(hand_));
@@ -363,7 +380,6 @@ Board::Board(Board&& o) noexcept
       checkers_(o.checkers_),
       pin_info_valid_(o.pin_info_valid_),
       history_(std::move(o.history_)),
-      pos_hashes_(std::move(o.pos_hashes_)),
       history_heads_(o.history_heads_) {
     o.history_heads_.fill(0);
     std::memcpy(board_, o.board_, sizeof(board_));
@@ -392,7 +408,6 @@ Board& Board::operator=(const Board& o) {
         for (int i = 0; i < COLOR_NB; ++i) blockers_king_[i] = o.blockers_king_[i];
         pin_info_valid_ = o.pin_info_valid_;
         history_        = o.history_;
-        pos_hashes_     = o.pos_hashes_;
         history_heads_  = o.history_heads_;
     }
     return *this;
@@ -416,7 +431,6 @@ Board& Board::operator=(Board&& o) noexcept {
         for (int i = 0; i < COLOR_NB; ++i) blockers_king_[i] = o.blockers_king_[i];
         pin_info_valid_ = o.pin_info_valid_;
         history_        = std::move(o.history_);
-        pos_hashes_     = std::move(o.pos_hashes_);
         history_heads_  = o.history_heads_;
         o.history_heads_.fill(0);
     }
@@ -442,7 +456,6 @@ void Board::reset() {
     king_sq_[BLACK]        = SQ_NONE;
     king_sq_[WHITE]        = SQ_NONE;
     history_.clear();
-    pos_hashes_.clear();
     history_heads_.fill(0);
 }
 
@@ -579,7 +592,6 @@ bool Board::parse_sfen(const std::string& sfen) {
     std::memcpy(king_sq_, kings, sizeof(kings));
     std::memcpy(hand_, hands, sizeof(hands));
     compute_hash_and_material();
-    pos_hashes_.push_back(hash_);
     return true;
 }
 
@@ -717,7 +729,6 @@ void Board::do_move(Move m, bool record_check) {
     pin_info_valid_ = false;
     si.gave_check   = record_check && static_cast<bool>(checkers_);
 
-    pos_hashes_.push_back(hash_);
 }
 
 void Board::undo_move(Move m) {
@@ -792,7 +803,6 @@ void Board::do_null_move() {
     const Square ksq = king_sq_[stm_];
     checkers_ = (ksq != SQ_NONE) ? attackers_to(ksq, ~stm_, by_type_[NO_PT]) : Bitboard{};
     // Notice board occupancy & piece positions did NOT change on null move, so `blockers_king_` stays valid!
-    pos_hashes_.push_back(hash_);
 }
 
 void Board::undo_null_move() {
@@ -960,9 +970,12 @@ void Board::compute_pin_info() const noexcept {
 // repetition_count / repetition_result
 // ============================================================
 int Board::repetition_count() const {
-    int cnt = 0;
-    for (uint64_t h : pos_hashes_)
-        if (h == hash_) cnt++;
+    int cnt = 1;
+    for (uint32_t link = history_heads_[hash_ & 255]; link; ) {
+        const auto& state = history_[link - 1];
+        cnt += state.hash == hash_;
+        link = state.previous_in_bucket;
+    }
     return cnt;
 }
 
@@ -984,8 +997,8 @@ RepetitionResult Board::repetition_result(bool* repetition_sensitive) const {
     bool moved[COLOR_NB] = {false, false};
     bool checked_every_move[COLOR_NB] = {true, true};
 
-    for (size_t i = first; i + 1 < pos_hashes_.size(); ++i) {
-        if (i >= history_.size() || history_[i].null_move)
+    for (size_t i = first; i < history_.size(); ++i) {
+        if (history_[i].null_move)
             return RepetitionResult::NONE;
         const StateInfo& state = history_[i];
         moved[state.mover] = true;

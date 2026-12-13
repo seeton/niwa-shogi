@@ -80,6 +80,15 @@ void mate_search() {
         b.do_move(m);
         EXPECT(is_checkmate(b));
     }
+    // Vacating 1c opens the rook's defence of the checking pawn on 1b.
+    b = position("7lk/7p1/8P/8R/9/9/9/9/4K4 b - 1");
+    m = MOVE_NONE;
+    EXPECT(find_mate_1ply(b, &m));
+    EXPECT(m == usi_to_move("1c1b") || m == usi_to_move("1c1b+"));
+    if (m != MOVE_NONE && is_move_legal(b, m, b.in_check())) {
+        b.do_move(m);
+        EXPECT(is_checkmate(b));
+    }
 }
 void invalid_input() {
     Board b; b.set_startpos();
@@ -109,6 +118,24 @@ void declaration() {
     EXPECT(!position("+R+BSSGG3/LLLL5/4K4/9/9/9/9/9/4k4 w RB 1").niwa_can_declare_win());
 }
 void exchanges() {
+    // The cheapest recapture 5f5g+ opens a rook ray and pins the other
+    // defender. 4f5g+ keeps the pawn on 5f and wins the promotion bonus.
+    auto fork = position("9/9/9/9/4R4/3Rpsk2/4s4/4S4/K8 b - 1");
+    const auto take = usi_to_move("5h5g");
+    EXPECT(is_move_legal(fork, take, false));
+    EXPECT(!see_ge(fork, take, 0));
+    EXPECT(see_ge(fork, take, -45));
+    EXPECT(!see_ge(fork, take, -44));
+    fork.do_move(take);
+    for (const auto* reply : {"5f5g+", "4f5g+"}) {
+        const Move m = usi_to_move(reply);
+        EXPECT(is_move_legal(fork, m, fork.in_check()));
+        fork.do_move(m);
+        EXPECT(is_move_legal(fork, usi_to_move("5e5g"), fork.in_check()) == (reply[0] == '5'));
+        fork.undo_move(m);
+    }
+    fork.undo_move(take);
+
     // A silver may only recapture on 4d when it can leave its king's file.
     auto b = position("4k4/9/4s4/5p3/5G3/9/9/4R4/8K b - 1");
     const auto capture = usi_to_move("4e4d");
@@ -170,6 +197,51 @@ void repeated_positions() {
     b.do_move(usi_to_move("4c5c"));
     EXPECT(b.repetition_result() == RepetitionResult::SIDE_TO_MOVE_WINS);
 }
+// Compare the optimized one-move probe to full legal generation. Use
+// independent reply generation for mate, including counter-checks and drops.
+void compare_mate_probe() {
+    uint32_t seed = 0x6e697761;
+    int positions = 0, mates = 0, moves = 0;
+    for (int game = 0; game < 24; ++game) {
+        Board b;
+        b.set_startpos();
+        for (int turn = 0; turn < 160; ++turn) {
+            MoveList candidates;
+            generate_legal_moves(b, candidates);
+            if (candidates.empty()) break;
+            const auto key = b.hash();
+            const auto size = b.history_.size();
+            Move found = MOVE_NONE;
+            const bool probe = find_mate_1ply(b, &found);
+            EXPECT(key == b.hash() && size == b.history_.size());
+            bool oracle = false, verified = false;
+            for (Move m : candidates) {
+                const bool check = move_gives_check(b, m);
+                b.do_move(m);
+                ++moves;
+                EXPECT(check == b.in_check());
+                if (b.in_check()) {
+                    MoveList replies;
+                    generate_legal_moves(b, replies);
+                    if (replies.empty()) {
+                        oracle = true;
+                        verified |= (m == found);
+                    }
+                }
+                b.undo_move(m);
+            }
+            EXPECT(probe == oracle && (!probe || verified));
+            ++positions;
+            mates += oracle;
+            seed = seed * 1664525u + 1013904223u;
+            b.do_move(candidates[seed % candidates.size()]);
+            if (b.repetition_result() != RepetitionResult::NONE) break;
+        }
+    }
+    EXPECT(positions > 2500 && mates > 0);
+    std::cout << "Mate probes: " << positions << ", wins: " << mates
+              << ", legal moves: " << moves << '\n';
+}
 int leaves(Board& b, int depth) {
     if (!depth) return 1;
     MoveList moves;
@@ -195,6 +267,7 @@ int main(){
     EXPECT(leaves(b,3) == 25470);
     checks_and_drops();
     mate_search();
+    compare_mate_probe();
     invalid_input();
     declaration();
     exchanges();

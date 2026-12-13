@@ -1,0 +1,81 @@
+# 棋譜の庭の将棋探索エンジン
+
+[shogiAI](https://github.com/koduma/shogiAI/tree/53efd2c9ad64065270b3d3310ea5284c87a4964a) をベースにした C++17 のエンジンです。[USI 実行ファイル](src/main.cpp) と [C API](src/NiwaEngine.h) が同じ探索・局面評価処理を使います。ビルド10と11の差分は `git diff build-10 build-11 -- src tests` で確認できます。
+
+## ビルド11の変更点
+
+- 王手回避直後の局面でも、主要な読み筋上では静止探索中に1手詰みを調べます。連続する手順を最大128手まで保持し、詰みの手数と最終局面を検証します。
+- 駒交換の損得を調べる際、最も安い駒で取り返して失敗した場合に、別の駒による取り返しも試します。交換全体で追加の分岐は最大6回です。複雑な交換をすべて網羅する保証はありません。
+- 玉の位置から王手の候補を絞り、駒の移動で開く飛車や角などの利きも調べます。千日手用の局面履歴の二重保存を省きました。
+- 初回の探索で付けた指し手の優先度を保持します。枝刈りが決まった後の並べ替えを減らし、王手や優先度の高い手を残します。置換表の更新は1回の走査で行います。
+
+再現局面と期待結果は [盤面テスト](tests/niwa_board.cpp) と [探索テスト](tests/niwa_search.cpp) にあります。
+
+## ビルドとテスト
+
+CMake、C++17 コンパイラ、スレッド対応の標準ライブラリが必要です。計測の集計には Python 3.8 以降を使います。以下は macOS のシングル構成ビルドで、リポジトリのルートから実行します。
+
+[つようら王11miniの配布案内](https://yaneurao.fanbox.cc/posts/12761272) から取得した評価ファイルをリポジトリ外の同じフォルダに置きます。評価ファイル、アプリ本体、署名情報は含まれません。
+
+| ファイル | バイト数 | SHA-256 |
+| --- | ---: | --- |
+| nn.bin | 7,711,372 | `45323c65135da65d6c2c364eea93a5af6a285c27ebfb07eab4afbe737ef74508` |
+| progress.bin | 1,003,104 | `a2d18f0564639c945b5d6469e9b437cd64a526ad4fbcef02ab1d8f547d08e5f1` |
+
+```sh
+EVAL=/absolute/path/to/eval
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHOGIAI_EVAL_DIR="$EVAL"
+cmake --build build --parallel 1
+(cd build && ctest -j1 --output-on-failure)
+```
+
+評価ファイルを指定した場合は USI 起動、盤面、評価関数、探索、C API の5テストが実行されます。指定を省略した新規ビルドでは USI 起動と盤面の2テストだけを実行します。
+
+USI の場合は `./build/shogi_engine` に次のコマンドを順に送り、`isready` の応答で両ファイルの読み込みを確認します。最終行の送信後、`bestmove` を受け取ってから `quit` で終了します。
+
+```text
+usi
+setoption name EvalDir value /absolute/path/to/eval
+setoption name Threads value 1
+setoption name USI_Hash value 16
+setoption name FV_SCALE value 24
+isready
+usinewgame
+position startpos moves 7g7f 3c3d
+go movetime 1400
+```
+
+## 48局面の比較
+
+Apple M4、Apple clang 21、最適化 `-O3 -DNDEBUG`、1スレッド、置換表16 MiB、同じ11miniで計測しました。各局面の持ち時間は1.4秒です。局面ごとにプロセスを起動し、どちらを先に測るか交互に入れ替えました。評価ファイルの読み込みと初期化の時間は含みません。
+
+| 版 | 平均探索局面数／秒 | 平均深さ | 最大時間 | やねうら王と同じ初手 |
+| --- | ---: | ---: | ---: | ---: |
+| [ビルド10](bench/results/build-10.txt) | 902,796 | 13.88 | 1,400.390 ms | 36/48 |
+| [ビルド11](bench/results/build-11.txt) | 976,823 | 14.15 | 1,400.322 ms | 31/48 |
+
+同一局面での再計測では平均探索速度が8.2%上がりました。[比較用の初手](bench/reference.txt) はやねうら王で以前に各1.4秒調べた結果です。初手の一致数だけでは勝率や棋力差を判定できません。局面は同じ棋譜から複数採用しており、計測値は実行環境や負荷でも変動します。
+
+### 結果を再集計する
+
+```sh
+python3 bench/report.py
+```
+
+[入力](bench/48.usi) は収録棋譜の16局面とエンジン対局16局から2局面ずつの計48行です。先頭16行は SFEN、残りは着手履歴を含みます。結果の各行は、経過時間（µs）、最後に完了した反復の時刻（ms）、深さ、選択深さ、評価値、符号付き詰み手数、通常ノード数、静止探索ノード数、置換表ヒット数、置換表による打ち切り数、特異延長数、読み筋の順です。探索速度は両ノード数の和を実経過秒数で割り、48局面で算術平均します。
+
+### 再計測する
+
+```sh
+mkdir -p build/old-src
+git archive build-10 | tar -x -C build/old-src
+cmake -S build/old-src -B build/old -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/old --target niwa_timed --parallel 1
+python3 bench/pair.py build/old/niwa_timed build/niwa_timed "$EVAL" build/run-01
+```
+
+計測中に停止した場合は、同じコマンドで完了した局面の次から再開できます。実行ファイル、評価ファイル、局面、持ち時間を変えた場合は新しい出力先を指定します。
+
+## ライセンス
+
+上流と変更箇所の表示は [NOTICE.txt](NOTICE.txt) と [LICENSE](LICENSE) を参照してください。

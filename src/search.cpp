@@ -608,7 +608,7 @@ bool tt_probe(SearchWorker& w, uint64_t key, TTData& out) {
         if ((w0 | w1) == 0) continue;
         const TTData d = unpack_tt_words(w0, w1);
         if (d.bound() != BOUND_NONE && d.key32 == k32 &&
-            std::abs(d.score) < MATE_VALUE + MAX_PLY) {
+            d.score > -MATE_VALUE - MAX_PLY && d.score < MATE_VALUE + MAX_PLY) {
             ++w.tt_hits;
             out = d;
             return true;
@@ -623,7 +623,8 @@ void tt_store(uint64_t key, int depth, int score, BoundType bound, Move best_mov
     const int8_t clamped_depth = static_cast<int8_t>(std::clamp(depth, -1, 125));
     int16_t ev16 = (std::abs(static_eval) <= 30000) ? static_cast<int16_t>(static_eval) : EVAL_NONE;
 
-    int replace_idx = -1;
+    int replace_idx = 0;
+    int worst_val = INT_MAX;
     TTData existing{};
     for (int i = 0; i < 4; ++i) {
         const uint64_t w0 = cluster.entry[i].word0.load(std::memory_order_relaxed);
@@ -634,21 +635,12 @@ void tt_store(uint64_t key, int depth, int score, BoundType bound, Move best_mov
             existing = d;
             break;
         }
-    }
-
-    if (replace_idx < 0) {
-        replace_idx = 0;
-        int worst_val = INT_MAX;
-        for (int i = 0; i < 4; ++i) {
-            const uint64_t w0 = cluster.entry[i].word0.load(std::memory_order_relaxed);
-            const uint64_t w1 = cluster.entry[i].word1.load(std::memory_order_relaxed);
-            const TTData d = unpack_tt_words(w0, w1);
-            const int val = d.depth - 4 * tt_age_diff(g_tt_gen, d.gen());
-            if (val < worst_val) {
-                worst_val = val;
-                replace_idx = i;
-                existing = d;
-            }
+        // Keep the weakest entry as we probe, avoiding a second sweep.
+        const int val = d.depth - 4 * tt_age_diff(g_tt_gen, d.gen());
+        if (val < worst_val) {
+            worst_val = val;
+            replace_idx = i;
+            existing = d;
         }
     }
 
@@ -1065,6 +1057,26 @@ public:
         }
     }
 
+    // In a null window the LMP/futility gate stays closed until cutoff.
+    // Compact once instead of running selection sort over up to hundreds
+    // of quiet drops that the caller will immediately discard. Preserve
+    // checks and the LMP history exception. Tactical stages are untouched.
+    void filter_late_quiets(bool futility) {
+        if (stage_ != ST_QUIET || filtered_ || end_idx_ - cur_idx_ < 8) return;
+        filtered_ = true;
+        int kept = cur_idx_;
+        for (int i = cur_idx_; i < end_idx_; ++i) {
+            const Move m = scored_[i].move;
+            if ((!futility && quiet_history_score(w_, us_, m) > 1024) ||
+                move_gives_check(board_, m)) {
+                scored_[kept++] = scored_[i];
+            }
+        }
+        w_.threshold_cutoffs += end_idx_ - kept;
+        if (!futility) w_.late_move_prunes += end_idx_ - kept;
+        end_idx_ = kept;
+    }
+
     Move validated_tt_move() const { return tt_move_; }
 
 private:
@@ -1099,6 +1111,7 @@ private:
     int         cur_idx_ = 0;
     int         end_idx_ = 0;
     int         bad_end_ = 0;
+    bool        filtered_ = false;
 };
 
 int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int qply);
@@ -1330,6 +1343,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
                 } else {
                     ++w.threshold_cutoffs;
                     ++w.late_move_prunes;
+                    picker.filter_late_quiets(use_futility && futility_limit < alpha);
                     continue;
                 }
             }
@@ -1340,6 +1354,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
                     ++w.checking_move_selectivity_skips;
                 } else {
                     ++w.threshold_cutoffs;
+                    picker.filter_late_quiets(true);
                     continue;
                 }
             }
@@ -1541,15 +1556,10 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
                     ++w.tt_cutoffs;
                     return tt_score;
                 }
-                if (!is_pv) {
-                    if (bnd == BOUND_LOWER && tt_score >= beta) {
-                        ++w.tt_cutoffs;
-                        return tt_score;
-                    }
-                    if (bnd == BOUND_UPPER && tt_score <= alpha) {
-                        ++w.tt_cutoffs;
-                        return tt_score;
-                    }
+                if ((bnd == BOUND_LOWER && tt_score >= beta) ||
+                    (bnd == BOUND_UPPER && tt_score <= alpha)) {
+                    ++w.tt_cutoffs;
+                    return tt_score;
                 }
             }
         }
@@ -1564,7 +1574,11 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         }
         if (stand_pat > alpha) alpha = stand_pat;
 
-        if (qply == 0 && alpha < MATE_VALUE - (ply + 1)) {
+        // At a PV leaf a king escape or interposition can leave a quiet
+        // drop mate. Detect it without extending arbitrary quiet check trees.
+        const bool after_evasion = is_pv && !board.history_.empty() &&
+                                    board.history_.back().checkers_before;
+        if ((qply == 0 || after_evasion) && alpha < MATE_VALUE - (ply + 1)) {
             Move mate_m = MOVE_NONE;
             if (find_mate_1ply(board, &mate_m)) {
                 const int mscore = MATE_VALUE - (ply + 1);
@@ -1784,7 +1798,7 @@ void run_worker_iterative_deepening(
 
     bool root_repeated = false;
     board.repetition_result(&root_repeated);
-    for (auto& candidate : root_moves) candidate.score = 0;
+    // Preserve the initial TT, capture and history priorities for root_effort().
     Move best_move      = root_moves[0].move;
     int  previous_score = 0;
     int  stable_count   = 0;
@@ -1935,7 +1949,7 @@ void run_worker_iterative_deepening(
                     // An incomplete sweep cannot prove that *all* alternatives lose.
                     if (current_score <= -MATE_SCORE_THRESHOLD) current_score = -RULE_WIN;
                     w.completed_score     = current_score;
-                    w.completed_pv.assign(w.pv[0].begin(), w.pv[0].begin() + std::min<int>(w.pv_len[0], MAX_DEPTH));
+                    w.completed_pv.assign(w.pv[0].begin(), w.pv[0].begin() + std::min<int>(w.pv_len[0], MAX_PLY));
                     if (is_main && info_cb && !w.completed_pv.empty()) {
                         info_cb(build_search_info(w.completed_depth, max_live_seldepth(active_threads),
                                                   current_score, w.completed_pv, active_threads));
@@ -1976,7 +1990,7 @@ void run_worker_iterative_deepening(
         w.completed_score     = current_score;
         w.completed_best_move = best_move;
         w.completed_pv.clear();
-        for (int i = 0; i < w.pv_len[0] && i < MAX_DEPTH; ++i) w.completed_pv.push_back(w.pv[0][i]);
+        for (int i = 0; i < w.pv_len[0] && i < MAX_PLY; ++i) w.completed_pv.push_back(w.pv[0][i]);
         if (w.completed_pv.empty()) w.completed_pv.push_back(best_move);
         w.publish_counters();
 

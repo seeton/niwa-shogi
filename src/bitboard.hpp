@@ -225,6 +225,7 @@ namespace Bitboards {
 constexpr size_t BISHOP_TABLE_SIZE = 24576;
 
 extern Bitboard ALL_BB;
+extern Bitboard CHECK_SOURCES[COLOR_NB][SQUARE_NB][PT_NB];
 extern Bitboard SQ_BB[SQUARE_NB];
 extern Bitboard FILE_BB[FILE_NB];
 extern Bitboard RANK_BB[RANK_NB];

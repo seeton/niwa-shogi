@@ -812,7 +812,7 @@ bool see_ge(const Board& board, Move m, int threshold) {
     // All other pieces remain stationary or disappear, so only sliders can
     // expose the king. The captured occupant at 'to' is no longer a sniper,
     // and the recapturing piece still blocks attacks passing through 'to'.
-    auto exposes_king = [&](Color side, Square from) {
+    auto exposes_king = [&](Color side, Square from, Bitboard occ) {
         const Square king = board.king_sq(side);
         if (king == SQ_NONE) return false;
         Bitboard sliders = (board.pieces(~side) & occ) & (
@@ -824,8 +824,9 @@ bool see_ge(const Board& board, Move m, int threshold) {
             if (!Bitboards::BETWEEN_BB[king][sliders.pop_lsb()].intersects(after)) return true;
         return false;
     };
-    auto pick_least_attacker_bb = [&](Color side, Square& out_sq, PieceType& after_pt, int& promo_bonus) -> bool {
-        Bitboard cand = attackers & board.pieces(side);
+    auto pick_least_attacker_bb = [&](Color side, Bitboard cand, Bitboard occ, int64_t margin,
+                                      PieceType next_victim_pt, Square& out_sq,
+                                      PieceType& after_pt, int& promo_bonus) -> bool {
         // Usually only one or two pieces attack the target. Visit these squares
         // directly instead of scanning all piece types. A cheap recapture that
         // cannot meet the bound must not hide a stronger promotion.
@@ -844,7 +845,7 @@ bool see_ge(const Board& board, Move m, int threshold) {
             // tokin). Prefer promotion when choosing between like pieces.
             if (cost == least_cost && (pt > least_type ||
                 (pt == least_type && bonus <= promo_bonus))) continue;
-            if (pt != KING && exposes_king(side, s)) continue;
+            if (pt != KING && exposes_king(side, s, occ)) continue;
             least_cost = cost;
             least_type = pt;
             out_sq = s;
@@ -855,41 +856,42 @@ bool see_ge(const Board& board, Move m, int threshold) {
         return out_sq != SQ_NONE;
     };
 
-    Color stm = ~us;
-    while (true) {
-        Square    atk_sq      = SQ_NONE;
-        PieceType after_pt    = NO_PT;
-        int       promo_bonus = 0;
-        if (!pick_least_attacker_bb(stm, atk_sq, after_pt, promo_bonus))
-            break;
 
-        // Negate the integer inequality at every change of side. For a
-        // threshold of 0 a tie succeeds for the original player only.
-        margin = capture_swing_value(next_victim_pt) + promo_bonus - margin - 1;
-        bb_clear(occ, atk_sq);
-        if (after_pt == KING) {
-            if (board.is_attacked_occ(to, ~stm, occ)) break;
-            return stm == us;
-        }
-        if (margin >= capture_swing_value(after_pt) + best_promotion) return stm == us;
-        bb_clear(attackers, atk_sq);
-
-        // Uncover X-ray sliders behind `atk_sq`
-        if (Bitboards::PSEUDO_ROOK_BB[to].test(atk_sq)) {
-            if (ortho_xray_pool.intersects(occ)) {
-                attackers |= (Bitboards::rook_attacks(to, occ) & ortho_xray_pool & occ);
+    // A pawn recapture can open a rook ray which a silver recapture leaves
+    // closed. A failed cheapest reply is therefore not proof that the other
+    // replies fail. Test alternatives on demand with a shared branch budget.
+    // Each descent removes one piece from occ and the target stays implicit.
+    int alternatives = 6;
+    auto can_refute = [&](auto&& self, Color side, PieceType victim, int64_t balance,
+                          Bitboard live, Bitboard attacks) -> bool {
+        Bitboard remaining = attacks & board.pieces(side);
+        while (remaining) {
+            Square from = SQ_NONE;
+            PieceType placed = NO_PT;
+            int bonus = 0;
+            if (!pick_least_attacker_bb(side, remaining, live, balance, victim,
+                                        from, placed, bonus)) return false;
+            const Bitboard after = live.and_not(Bitboards::SQ_BB[from]);
+            if (placed == KING) return !board.is_attacked_occ(to, ~side, after);
+            const int64_t credit = capture_swing_value(victim) + bonus - balance - 1;
+            if (credit >= capture_swing_value(placed) + best_promotion) return true;
+            Bitboard next = attacks.and_not(Bitboards::SQ_BB[from]);
+            if (Bitboards::PSEUDO_ROOK_BB[to].test(from)) {
+                if (ortho_xray_pool.intersects(after))
+                    next |= Bitboards::rook_attacks(to, after) & ortho_xray_pool & after;
+            } else if (Bitboards::PSEUDO_BISHOP_BB[to].test(from)) {
+                if (diag_xray_pool.intersects(after))
+                    next |= Bitboards::bishop_attacks(to, after) & diag_xray_pool & after;
             }
-        } else if (Bitboards::PSEUDO_BISHOP_BB[to].test(atk_sq)) {
-            if (diag_xray_pool.intersects(occ)) {
-                attackers |= (Bitboards::bishop_attacks(to, occ) & diag_xray_pool & occ);
-            }
+            if (!next.intersects(board.pieces(~side)) ||
+                !self(self, ~side, placed, credit, after, next)) return true;
+            bb_clear(remaining, from);
+            if (!remaining || !alternatives) return false;
+            --alternatives;
         }
-
-        stm = ~stm;
-        next_victim_pt = after_pt;
-    }
-
-    return (stm != us);
+        return false;
+    };
+    return !can_refute(can_refute, ~us, next_victim_pt, margin, occ, attackers);
 }
 
 // ============================================================
@@ -902,6 +904,13 @@ bool find_mate_1ply(Board& board, Move* mate_move) {
     if (opp_ksq == SQ_NONE) return false;
 
     auto test_legal_check_for_mate = [&](Move m) -> bool {
+        // An undefended contact check can be captured by the king. Vacate
+        // both original squares so that a supporting slider is not hidden.
+        if (!is_drop(m) && Bitboards::STEP_ATTACKS[BLACK][KING][opp_ksq].test(to_sq(m))) {
+            const auto exposed = board.occ_all().and_not(
+                Bitboards::SQ_BB[opp_ksq] | Bitboards::SQ_BB[from_sq(m)]);
+            if (!board.is_attacked_occ(to_sq(m), us, exposed)) return false;
+        }
         board.do_move(m, false);
         const bool mated = board.in_check() && !has_any_legal_evasion(board);
         board.undo_move(m);
@@ -972,7 +981,17 @@ bool find_mate_1ply(Board& board, Move* mate_move) {
     const Bitboard pinned = (ksq != SQ_NONE) ? board.pinned(us) : Bitboard{};
     const Bitboard disc   = board.discoverers(us);
 
-    Bitboard movers = our_occ.and_not(ksq != SQ_NONE ? Bitboards::SQ_BB[ksq] : Bitboard{});
+    // Rooks and bishops can change lines across the whole board. For
+    // short-range pieces, skip sources which cannot possibly give check.
+    // Opening a line is independent of the moving piece's attack pattern.
+    const auto& mask = Bitboards::CHECK_SOURCES[us][opp_ksq];
+    Bitboard movers = (disc | board.rooks_bb_ | board.bishops_bb_ |
+        (mask[GOLD] & board.golds_bb_) |
+        (mask[SILVER] & board.pieces(SILVER)) |
+        (mask[KNIGHT] & board.pieces(KNIGHT)) |
+        (mask[LANCE] & board.pieces(LANCE)) |
+        (mask[PAWN] & board.pieces(PAWN))) & our_occ;
+    movers = movers.and_not(board.pieces(KING)); // discovered king moves below
     while (movers) {
         const Square    from = movers.pop_lsb();
         const PieceType pt   = type_of(board.piece_at(from));
