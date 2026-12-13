@@ -77,6 +77,11 @@ if(BUILD_TESTING)
     add_test(NAME niwa_board COMMAND niwa_board)
     set_tests_properties(niwa_board PROPERTIES LABELS niwa)
 
+    add_executable(replay tests/replay.cpp)
+    target_link_libraries(replay PRIVATE shogi_core)
+    add_test(NAME replay COMMAND replay "${CMAKE_CURRENT_SOURCE_DIR}/bench")
+    set_tests_properties(replay PROPERTIES LABELS niwa)
+
     # Never copy or embed the weights. USI uses EvalDir at runtime; the
     # optional CMake path is passed only to tests requiring this network.
     if(SHOGIAI_EVAL_DIR)
