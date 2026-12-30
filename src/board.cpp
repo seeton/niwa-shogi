@@ -360,6 +360,7 @@ Board::Board(const Board& o)
       checkers_(o.checkers_),
       pin_info_valid_(o.pin_info_valid_),
       history_(o.history_),
+      hand_hash_(o.hand_hash_),
       history_heads_(o.history_heads_) {
     std::memcpy(board_, o.board_, sizeof(board_));
     std::memcpy(hand_, o.hand_, sizeof(hand_));
@@ -380,6 +381,7 @@ Board::Board(Board&& o) noexcept
       checkers_(o.checkers_),
       pin_info_valid_(o.pin_info_valid_),
       history_(std::move(o.history_)),
+      hand_hash_(o.hand_hash_),
       history_heads_(o.history_heads_) {
     o.history_heads_.fill(0);
     std::memcpy(board_, o.board_, sizeof(board_));
@@ -408,6 +410,7 @@ Board& Board::operator=(const Board& o) {
         for (int i = 0; i < COLOR_NB; ++i) blockers_king_[i] = o.blockers_king_[i];
         pin_info_valid_ = o.pin_info_valid_;
         history_        = o.history_;
+        hand_hash_      = o.hand_hash_;
         history_heads_  = o.history_heads_;
     }
     return *this;
@@ -431,6 +434,7 @@ Board& Board::operator=(Board&& o) noexcept {
         for (int i = 0; i < COLOR_NB; ++i) blockers_king_[i] = o.blockers_king_[i];
         pin_info_valid_ = o.pin_info_valid_;
         history_        = std::move(o.history_);
+        hand_hash_      = o.hand_hash_;
         history_heads_  = o.history_heads_;
         o.history_heads_.fill(0);
     }
@@ -452,6 +456,7 @@ void Board::reset() {
     stm_                   = BLACK;
     ply_                   = 0;
     hash_                  = 0;
+    hand_hash_             = 0;
     material_black_        = 0;
     king_sq_[BLACK]        = SQ_NONE;
     king_sq_[WHITE]        = SQ_NONE;
@@ -464,6 +469,7 @@ void Board::reset() {
 // ============================================================
 void Board::compute_hash_and_material() {
     hash_           = 0;
+    hand_hash_      = 0;
     material_black_ = 0;
     for (int i = 0; i < COLOR_NB; ++i) by_color_[i] = Bitboard{};
     for (int i = 0; i < PT_NB; ++i)    by_type_[i]  = Bitboard{};
@@ -486,13 +492,14 @@ void Board::compute_hash_and_material() {
         for (int pt = 0; pt < PT_NB; pt++) {
             int cnt = hand_[c][pt];
             if (cnt >= 0 && cnt <= Zobrist::MAX_HAND)
-                hash_ ^= Zobrist::hand[c][pt][cnt];
+                hand_hash_ ^= Zobrist::hand[c][pt][cnt];
             if (pt >= PAWN && pt <= ROOK && cnt != 0) {
                 int v = NIWA_MATERIAL[pt] * cnt;
                 material_black_ += (c == BLACK) ? v : -v;
             }
         }
     }
+    hash_ ^= hand_hash_;
     if (stm_ == WHITE)
         hash_ ^= Zobrist::side;
 
@@ -646,6 +653,15 @@ std::string Board::to_sfen() const {
 // ============================================================
 // do_move / undo_move / null_move (Incremental Bitboard Updates)
 // ============================================================
+void Board::change_hand(Color side, PieceType piece, int change) {
+    int& count = hand_[side][piece];
+    const auto* keys = Zobrist::hand[side][piece];
+    const uint64_t delta = keys[count] ^ keys[count + change];
+    count += change;
+    hash_ ^= delta;
+    hand_hash_ ^= delta;
+}
+
 void Board::do_move(Move m, bool record_check) {
     StateInfo& si = push_history();
     si.material_black  = material_black_;
@@ -668,10 +684,7 @@ void Board::do_move(Move m, bool record_check) {
         const Square    to = to_sq(m);
 
         si.hand_cnt_before = static_cast<uint8_t>(hand_[us][pt]);
-
-        hash_ ^= Zobrist::hand[us][pt][hand_[us][pt]];
-        hand_[us][pt]--;
-        hash_ ^= Zobrist::hand[us][pt][hand_[us][pt]];
+        change_hand(us, pt, -1);
 
         const Piece p = make_piece(us, pt);
         board_[to] = p;
@@ -697,9 +710,7 @@ void Board::do_move(Move m, bool record_check) {
             remove_piece_bb(them, cap_pt, to);
 
             si.hand_cnt_before = static_cast<uint8_t>(hand_[us][cap_base]);
-            hash_ ^= Zobrist::hand[us][cap_base][hand_[us][cap_base]];
-            hand_[us][cap_base]++;
-            hash_ ^= Zobrist::hand[us][cap_base][hand_[us][cap_base]];
+            change_hand(us, cap_base, 1);
             material_black_ += sign * (NIWA_MATERIAL[cap_pt] + NIWA_MATERIAL[cap_base]);
         }
 
@@ -971,7 +982,7 @@ void Board::compute_pin_info() const noexcept {
 // ============================================================
 int Board::repetition_count() const {
     int cnt = 1;
-    for (uint32_t link = history_heads_[hash_ & 255]; link; ) {
+    for (uint32_t link = history_heads_[placement_hash() & 255]; link; ) {
         const auto& state = history_[link - 1];
         cnt += state.hash == hash_;
         link = state.previous_in_bucket;
@@ -979,10 +990,44 @@ int Board::repetition_count() const {
     return cnt;
 }
 
+int Board::hand_dominance(int search_ply) const {
+    if (search_ply < 4) return 0;
+    const auto key = placement_hash();
+    for (uint32_t link = history_heads_[key & 255]; link; ) {
+        const size_t first = link - 1;
+        const size_t distance = history_.size() - first;
+        if (distance > 32 || distance > static_cast<size_t>(search_ply)) break;
+        const auto& prior = history_[first];
+        link = prior.previous_in_bucket;
+        if (distance < 4 || (distance & 1) || prior.placement_hash != key) continue;
+        if (prior.hash == hash_) return 0; // Exact repetitions have their own rules.
+
+        // Only a matching placement needs a hand comparison. With the same
+        // pieces on the board, our gain of each kind is the opponent's loss.
+        // Reconstruct at most 16 changes from the existing undo records.
+        int8_t change[KING + 1]{};
+        for (size_t i = first; i < history_.size(); i += 2) {
+            const auto& step = history_[i];
+            if (step.null_move || history_[i + 1].null_move) return 0;
+            if (is_drop(step.move)) --change[dropped_pt(step.move)];
+            else if (step.captured != NO_PIECE) ++change[to_hand_pt(type_of(step.captured))];
+        }
+        bool gained = false, lost = false;
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            gained |= change[pt] > 0;
+            lost   |= change[pt] < 0;
+        }
+        if (gained != lost) return gained ? 1 : -1;
+        // An exchange of unlike pieces is incomparable. An older matching
+        // placement can still show a net gain or loss.
+    }
+    return 0;
+}
+
 RepetitionResult Board::repetition_result(bool* repetition_sensitive) const {
     if (repetition_sensitive) *repetition_sensitive = false;
     unsigned count = 1; // current position is not yet an undo record
-    uint32_t link = history_heads_[hash_ & 255];
+    uint32_t link = history_heads_[placement_hash() & 255];
     while (link) {
         const auto& state = history_[link - 1];
         if (state.hash == hash_) {

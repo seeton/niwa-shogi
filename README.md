@@ -1,6 +1,16 @@
 # 棋譜の庭の将棋探索エンジン
 
-[shogiAI](https://github.com/koduma/shogiAI/tree/53efd2c9ad64065270b3d3310ea5284c87a4964a) をベースにした C++17 のエンジンです。[USI 実行ファイル](src/main.cpp) と [C API](src/NiwaEngine.h) が同じ探索・局面評価処理を使います。ビルド10と11の差分は `git diff build-10 build-11 -- src tests` で確認できます。
+[shogiAI](https://github.com/koduma/shogiAI/tree/53efd2c9ad64065270b3d3310ea5284c87a4964a) をベースにした C++17 の将棋エンジンです。[USI 実行ファイル](src/main.cpp) と、iPhone版「棋譜の庭」で使う [C API](src/NiwaEngine.h) を収録しています。評価ファイルは別途用意してください。
+
+## ビルド22の変更点
+
+iPhone版 1.2.0（ビルド22）に組み込んだ探索・局面評価処理と同じソースを使っています。ビルド11からの差分は `git diff build-11 build-22 -- src tests` で確認できます。
+
+- 角・飛車は成りを優先します。不成で王手がかかる場合や相手玉の近くに動く場合などは、不成も探索します。打ち歩詰めを避けるために角を成らない5手詰を[回帰テスト](tests/variations.cpp)に含めました。合法手生成や棋譜再生では、合法な不成をすべて残します。
+- 探索中は直近32手以内で、盤上の駒と手番が同じ局面を比較します。持ち駒だけを失う往復を避け、種類によって増減が混じる場合は優劣を決めません。千日手の判定には持ち駒まで一致した局面の出現回数を使います。
+- [C API の `niwa_search`](src/NiwaCandidate.cpp) は3手以上の詰みを見つけると、残り時間でより短い連続王手があるか調べます。攻めは最短、受けは最長の手順を選び、受けも1手と数えます。上限は12手・10万ノードです。確認が終わらなければ元の読み筋を残すため、常に最短とは限りません。[C API のテスト](tests/bridge.cpp)で、合駒を含めて6手、合駒の後は5手となる例を確認できます。
+
+USI と計測用の `niwa_timed` は共通の探索結果をそのまま返します。詰み手数の追加確認は C API で行うため、同じ局面でも手数や読み筋が異なることがあります。以下の速度・対局結果はビルド10・11の記録です。
 
 ## ビルド11の変更点
 
@@ -29,7 +39,7 @@ cmake --build build --parallel 1
 (cd build && ctest -j1 --output-on-failure)
 ```
 
-評価ファイルを指定した場合は USI 起動、盤面、記録の再生、評価関数、探索、C API の6テストが実行されます。指定を省略した新規ビルドでは USI 起動、盤面、記録の再生の3テストを実行します。
+評価ファイルを指定した場合は USI 起動、盤面、記録の再生、評価関数、探索、C API、成り・不成と持ち駒の比較の計7テストを実行します。指定を省略した新規ビルドでは USI 起動、盤面、記録の再生の3テストを実行します。
 
 USI の場合は `./build/shogi_engine` に次のコマンドを順に送り、`isready` の応答で両ファイルの読み込みを確認します。最終行の送信後、`bestmove` を受け取ってから `quit` で終了します。
 
@@ -64,14 +74,19 @@ python3 bench/report.py
 
 [入力](bench/48.usi) は収録棋譜の16局面とエンジン対局16局から2局面ずつの計48行です。先頭16行は SFEN、残りは着手履歴を含みます。結果の各行は、経過時間（µs）、最後に完了した反復の時刻（ms）、深さ、選択深さ、評価値、符号付き詰み手数、通常ノード数、静止探索ノード数、置換表ヒット数、置換表による打ち切り数、特異延長数、読み筋の順です。探索速度は両ノード数の和を実経過秒数で割り、48局面で算術平均します。
 
-### 再計測する
+### ビルド10と11を再計測する
+
+Git で取得したリポジトリから両方のタグを展開します。ビルド11と現在の版を比較するときは、最後の行の実行ファイルを順に `build/v11/niwa_timed` と `build/niwa_timed` に変更し、別の出力先を使ってください。
 
 ```sh
-mkdir -p build/old-src
-git archive build-10 | tar -x -C build/old-src
-cmake -S build/old-src -B build/old -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-cmake --build build/old --target niwa_timed --parallel 1
-python3 bench/pair.py build/old/niwa_timed build/niwa_timed "$EVAL" build/run-01
+for version in 10 11
+do
+  mkdir -p "build/v$version-src"
+  git archive "build-$version" | tar -x -C "build/v$version-src"
+  cmake -S "build/v$version-src" -B "build/v$version" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+  cmake --build "build/v$version" --target niwa_timed --parallel 1
+done
+python3 bench/pair.py build/v10/niwa_timed build/v11/niwa_timed "$EVAL" build/run-01
 ```
 
 計測中に停止した場合は、同じコマンドで完了した局面の次から再開できます。実行ファイル、評価ファイル、局面、持ち時間を変えた場合は新しい出力先を指定します。
@@ -110,7 +125,7 @@ python3 bench/merge.py bench/results/series100 | cmp - bench/results/games-100.u
 
 ### 新しく100局試す
 
-上のビルド手順に加え、macOS、Node.js 22 以降、tsshogi 2.3.4、別途用意したやねうら王 SFNN の実行ファイルを使います。評価フォルダには2つの評価ファイルと、`FV_SCALE 24` の1行を記載した `eval_options.txt` を用意します。次の例では4グループを順次実行します。
+上のビルド手順に加え、macOS、Node.js 22 以降、tsshogi 2.3.4、別途用意したやねうら王 SFNN の実行ファイルを使います。評価フォルダには2つの評価ファイルと、`FV_SCALE 24` の1行を記載した `eval_options.txt` を用意します。次の例では現在の版で4グループを順次実行します。
 
 ```sh
 set -e

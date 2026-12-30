@@ -41,5 +41,23 @@ int main(int argc,char** argv) {
         auto moves=pv.substr(pos+4,pv.find('\n',pos)-pos-4);
         EXPECT(analyze(std::string(mate3)+" moves "+moves).find("bestmove resign")!=std::string::npos);
     }
+    // Multiple blocking pieces all delay mate by six plies. Refinement must
+    // respect the excluded first moves and return a complete PV in each row.
+    const std::string checked = "sfen l8/2R1k4/5p3/p1pG3p1/1p2p+B3/P4PP2/1PGPPS3/3K1G1+n1/L4L2+r w GPb3s3nl5p 1";
+    std::istringstream mates(niwa_search(argv[1],checked.c_str(),600,2));
+    options.clear();
+    std::string first;
+    while (std::getline(mates,row)) {
+        auto pos = row.find(" pv ");
+        if (pos == std::string::npos) break;
+        EXPECT(row.find("score mate -6 ") != std::string::npos);
+        auto moves = row.substr(pos+4);
+        auto block = moves.substr(0,moves.find(' '));
+        if (options.empty()) first = block;
+        EXPECT(options.insert(block).second);
+        EXPECT(analyze(checked+" moves "+moves).find("bestmove resign") != std::string::npos);
+    }
+    EXPECT(options.size()==2 && row=="bestmove "+first);
+    EXPECT(analyze(checked+" moves P*6b").find("score mate 5 ")!=std::string::npos);
     std::cout<<"Niwa bridge OK\n";
 }

@@ -95,7 +95,7 @@ if(BUILD_TESTING)
         message(STATUS "Set SHOGIAI_EVAL_DIR to enable the 11mini evaluation and search tests")
     endif()
 
-    foreach(check IN ITEMS niwa_eval niwa_search bridge)
+    foreach(check IN ITEMS niwa_eval niwa_search bridge variations)
         add_executable(${check} tests/${check}.cpp)
         target_link_libraries(${check} PRIVATE shogi_core)
         add_test(NAME ${check} COMMAND ${check} "${eval_dir}")

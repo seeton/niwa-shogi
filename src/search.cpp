@@ -39,6 +39,7 @@ namespace {
 
 constexpr uint64_t TIME_CHECK_MASK      = 0xFF; // Short analysis slices need a prompt stop.
 constexpr int RULE_WIN = 32000; // A declaration or perpetual check is not checkmate.
+constexpr int HAND_ADVANTAGE = 28000; // Search preference, below a rule win and any mate.
 constexpr int      MATE_SCORE_THRESHOLD = MATE_VALUE - MAX_DEPTH * 2;
 constexpr int      MAX_PLY              = 128;
 constexpr int      MAX_HISTORY          = 16'384;
@@ -216,6 +217,9 @@ struct alignas(16) SearchWorker {
     uint64_t aspiration_fail_high = 0;
     uint64_t countermove_hits = 0;
     uint64_t repetition_sensitive_tt_skips = 0;
+    // A bound derived from a hand comparison applies only along this path.
+    // A snapshot at entry also covers re-searches at the same ply.
+    uint64_t hand_cutoffs = 0;
     uint64_t checking_move_selectivity_skips = 0;
     uint64_t continuation_history_updates = 0;
     uint64_t continuation_history_ordering_uses = 0;
@@ -1116,6 +1120,43 @@ private:
 
 int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int qply);
 
+// Rule outcomes take precedence. A return to the same placement with fewer
+// pieces in hand is a poor continuation, not a draw or an actual game result.
+inline int hand_cutoff(SearchWorker& w, Board& board, int ply) {
+    const int dominance = board.hand_dominance(ply);
+    if (!dominance) return 0;
+    ++w.hand_cutoffs;
+    // A previously available interposition might have used our last drop.
+    if (dominance < 0 && board.in_check() && is_checkmate(board))
+        return -(MATE_VALUE - ply);
+    return dominance * HAND_ADVANTAGE;
+}
+
+// A bishop or rook keeps its sliding attacks on promotion. Spend the search
+// on the promoted move in routine situations, but keep the choice when a
+// check or the king's escape squares matter (notably a later pawn drop).
+// Call only on legal moves. No changes to kifu replay or legal generation.
+inline bool prefer_promotion(Board& board, Move m, Move excluded = MOVE_NONE) {
+    if (is_promote(m) || is_drop(m)) return false;
+    const auto from = from_sq(m), to = to_sq(m);
+    const auto pt = type_of(board.piece_at(from));
+    if (pt != BISHOP && pt != ROOK) return false;
+    const auto us = board.side_to_move();
+    if (!Bitboards::CAN_PROMOTE_TO_MASK[us][from].test(to)) return false;
+    const Move promoted = make_promote_move(from, to);
+    if (promoted == excluded || move_gives_check(board, m)) return false;
+    const Square king = board.king_sq(~us);
+    if (king != SQ_NONE && std::abs(file_of(king) - file_of(to)) <= 2 &&
+        std::abs(rank_of(king) - rank_of(to)) <= 2) return false;
+    if (board.history_.size() < 3) return true;
+    // Promoting can revisit an earlier position. Keep the alternative even
+    // before that repetition becomes a draw or a perpetual-check loss.
+    board.do_move(promoted);
+    const bool repeats = board.repetition_count() > 1;
+    board.undo_move(promoted);
+    return !repeats;
+}
+
 // ============================================================
 // Main Negamax Alpha-Beta Search (PVS + YaneuraOu Selectivity)
 // ============================================================
@@ -1136,6 +1177,8 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     if (repetition == RepetitionResult::SIDE_TO_MOVE_WINS)  return RULE_WIN;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_LOSES) return -RULE_WIN;
     if (board.niwa_can_declare_win()) return RULE_WIN;
+    if (const int result = hand_cutoff(w, board, ply)) return result;
+    const auto prior_hand_cutoffs = w.hand_cutoffs;
 
     // 2. Mate distance pruning (guarded for synthetic test windows outside mate range)
     if (ply > 0 && alpha < MATE_VALUE && beta > -MATE_VALUE) {
@@ -1269,8 +1312,9 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
                     if (g_stop.load(std::memory_order_relaxed)) return 0;
                     if (verify_score >= beta && !is_mate_score(verify_score)) {
                         ++w.threshold_cutoffs;
-                        tt_store(board.hash(), depth, verify_score, BOUND_LOWER,
-                                 MOVE_NONE, ply, static_eval, w.thread_id == 0);
+                        if (w.hand_cutoffs == prior_hand_cutoffs)
+                            tt_store(board.hash(), depth, verify_score, BOUND_LOWER,
+                                     MOVE_NONE, ply, static_eval, w.thread_id == 0);
                         return verify_score;
                     }
                 }
@@ -1326,7 +1370,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     for (Move m = picker.next_move(is_bad_tactical); m != MOVE_NONE;
          m = picker.next_move(is_bad_tactical)) {
         ++legal_seen;
-        if (m == excluded_move) continue;
+        if (m == excluded_move || prefer_promotion(board, m, excluded_move)) continue;
 
         const bool is_tactical = is_tactical_move(board, m);
         const bool gives_check = move_gives_check(board, m);
@@ -1506,7 +1550,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     BoundType bound = BOUND_EXACT;
     if (best_score <= original_alpha)     bound = BOUND_UPPER;
     else if (best_score >= original_beta) bound = BOUND_LOWER;
-    if (!repetition_sensitive && excluded_move == MOVE_NONE) {
+    if (!repetition_sensitive && excluded_move == MOVE_NONE && w.hand_cutoffs == prior_hand_cutoffs) {
         tt_store(board.hash(), depth, best_score, bound, best_move, ply, static_eval, w.thread_id == 0);
     }
     return best_score;
@@ -1527,6 +1571,8 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
     if (repetition == RepetitionResult::SIDE_TO_MOVE_WINS)  return RULE_WIN;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_LOSES) return -RULE_WIN;
     if (board.niwa_can_declare_win()) return RULE_WIN;
+    if (const int result = hand_cutoff(w, board, ply)) return result;
+    const auto prior_hand_cutoffs = w.hand_cutoffs;
 
     if (ply >= MAX_PLY - 2) return evaluate(board, w.thread_id);
 
@@ -1605,6 +1651,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         const int prev2_ctx = (ply >= 2 && ply - 2 < MAX_PLY) ? w.move_ctx_stack[ply - 2] : -1;
         for (int i = 0; i < evasions.size(); ++i) {
             Move m = evasions[i];
+            if (prefer_promotion(board, m)) continue;
             int sc = (m == hash_move) ? 20'000'000
                    : is_tactical_move(board, m) ? (10'000'000 + score_tactical_move(w, board, m))
                    : score_quiet_move(w, board, us, m, prev1_ctx, prev2_ctx);
@@ -1616,6 +1663,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         generate_tactical_moves(board, tlist);
         for (int i = 0; i < tlist.size(); ++i) {
             Move m = tlist[i];
+            if (prefer_promotion(board, m)) continue;
             if (m == hash_move) {
                 candidates[n_cand++] = {m, 20'000'000};
                 continue;
@@ -1725,7 +1773,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
     BoundType bound = BOUND_EXACT;
     if (best_score <= original_alpha)     bound = BOUND_UPPER;
     else if (best_score >= original_beta) bound = BOUND_LOWER;
-    if (!repetition_sensitive && !selective_leaf)
+    if (!repetition_sensitive && !selective_leaf && w.hand_cutoffs == prior_hand_cutoffs)
         tt_store(board.hash(), req_tt_depth, best_score, bound, best_move, ply,
                  in_check ? EVAL_NONE : stand_pat, w.thread_id == 0);
     return best_score;
@@ -1862,6 +1910,7 @@ void run_worker_iterative_deepening(
 
         int  current_score = -INF;
         Move current_best  = MOVE_NONE;
+        const auto prior_hand_cutoffs = w.hand_cutoffs;
 
         while (!g_stop.load(std::memory_order_relaxed)) {
             int alpha = alpha_bound;
@@ -2000,7 +2049,8 @@ void run_worker_iterative_deepening(
                !g_highest_completed_depth.compare_exchange_weak(
                    prev_global_d, depth, std::memory_order_relaxed, std::memory_order_relaxed)) {}
 
-        if (!g_restricted_root && !root_repeated && (is_main || depth >= prev_global_d)) {
+        if (!g_restricted_root && !root_repeated && w.hand_cutoffs == prior_hand_cutoffs &&
+            (is_main || depth >= prev_global_d)) {
             tt_store(board.hash(), depth, current_score, BOUND_EXACT, best_move, 0, EVAL_NONE, is_main);
         }
 
@@ -2216,6 +2266,9 @@ Move iterative_deepening_timed(Board& board, TimeBudget budget,
     root_moves.reserve(static_cast<size_t>(root_moves_list.size()));
     for (int i = 0; i < root_moves_list.size(); ++i) {
         Move m = root_moves_list[i];
+        if (prefer_promotion(board, m) &&
+            std::find(excluded_roots.begin(), excluded_roots.end(),
+                      make_promote_move(from_sq(m), to_sq(m))) == excluded_roots.end()) continue;
         // Test even distant checking drops before a short search can time out.
         if (move_gives_check(board, m)) {
             board.do_move(m);

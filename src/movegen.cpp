@@ -179,8 +179,11 @@ inline void emit_promotable_targets(MoveList& out, Square from, PieceType pt, Co
             out.push(make_promote_move(from, to));
         });
         cp.for_each([&](Square to) {
+            // The mate-in-one probe takes the first mate. If both versions
+            // mate, prefer the horse or dragon while retaining both moves.
+            if (pt == BISHOP || pt == ROOK) out.push(make_promote_move(from, to));
             out.push(make_normal_move(from, to));
-            out.push(make_promote_move(from, to));
+            if (pt != BISHOP && pt != ROOK) out.push(make_promote_move(from, to));
         });
         np.for_each([&](Square to) {
             out.push(make_normal_move(from, to));

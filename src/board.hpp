@@ -19,6 +19,7 @@ struct StateInfo {
     bool     null_move = false;
     bool     pin_info_valid = false;
     uint32_t previous_in_bucket = 0; // older history index + 1, 0 ends the chain
+    uint64_t placement_hash = 0;     // pieces on board and side to move, excluding hands
     Bitboard checkers_before{};
     Bitboard blockers_king[COLOR_NB]{};
 };
@@ -133,17 +134,23 @@ public:
     // Repetition
     int  repetition_count() const;
     RepetitionResult repetition_result(bool* repetition_sensitive = nullptr) const;
+    // Search only: +1 for a strictly better hand, -1 for worse, 0 otherwise.
+    int hand_dominance(int search_ply) const;
 
     // Debug
     void print() const;
 
 private:
-    // Each undo record already owns the position's previous full hash. Link
-    // records sharing its low byte to avoid scanning the whole game per node.
+    // Index by placement to share one history chain between hand comparisons
+    // and repetition. Only the full hash can establish a repeated position.
+    uint64_t hand_hash_ = 0;
+    uint64_t placement_hash() const noexcept { return hash_ ^ hand_hash_; }
+    void change_hand(Color side, PieceType piece, int change);
     std::array<uint32_t, 256> history_heads_{};
     StateInfo& push_history() {
         StateInfo& state = history_.emplace_back();
-        auto& head = history_heads_[hash_ & 255];
+        state.placement_hash = placement_hash();
+        auto& head = history_heads_[state.placement_hash & 255];
         state.previous_in_bucket = head;
         head = static_cast<uint32_t>(history_.size());
         state.hash = hash_;
@@ -151,7 +158,8 @@ private:
     }
     void pop_history() {
         const auto& state = history_.back();
-        history_heads_[state.hash & 255] = state.previous_in_bucket;
+        history_heads_[state.placement_hash & 255] = state.previous_in_bucket;
+        hand_hash_ = state.hash ^ state.placement_hash;
         history_.pop_back();
     }
     inline void put_piece_bb(Color c, PieceType pt, Square s) noexcept {
