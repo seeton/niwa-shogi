@@ -82,7 +82,8 @@ static void games(const std::string& dir, const std::string& file, int expected,
         const char white = black == 'K' ? 'Y' : 'K';
         const char mover = ply % 2 ? white : black;
         const char opponent = ply % 2 ? black : white;
-        if (reason == "resign") {
+        if (reason == "resign" || reason == "mate") {
+            if (reason == "mate") require(ply == opening_length + 200, "early limit mate");
             require(is_checkmate(b) && winner == opponent, "bad mate");
         } else if (reason == "win") {
             require(b.niwa_can_declare_win() && winner == mover, "bad declaration");

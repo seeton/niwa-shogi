@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ HERE = Path(__file__).resolve().parent
 TIME_CONTROLS = (100, 140, 1400)
 # Only this fixed-budget runner produced the archived build-11/22 records.
 LEGACY_100MS = "8acaa12b1a01ab829b3bb166e3bb2c2a55d1f2c3ef6dce84038c6f9ac7147ba8"
+# Initial variable-budget runner stopped immediately after playing the last ply.
+BEFORE_LIMIT_FIX = "b12e65ebd380a1c1fed0c35ce5f7c6e98ba1c7de6c3db9f6721ce2b83f3457eb"
 
 
 def check(ok, what):
@@ -23,6 +26,7 @@ def load(root, shard, openings, shared, ms):
     check(meta.pop("openings") == openings[shard::4], "opening list changed")
     check(meta["playMs"] == ms and meta["maxPlies"] == 200, "wrong time or ply limit")
     check(meta["script"] == hashlib.sha256((HERE / "match.cjs").read_bytes()).hexdigest()
+          or meta["script"] == BEFORE_LIMIT_FIX
           or (ms == 100 and meta["script"] == LEGACY_100MS),
           "runner changed since the trial")
     if not shared:
@@ -60,7 +64,19 @@ def merge(root, ms=100):
             check(game["id"] == local and black == "YK"[reverse], "wrong game or side")
             check(moves[:len(start)] == start and len(moves) <= len(start)+200, "invalid opening or length")
             check(winner in ("Y", "K", "-") and reason in
-                  ("resign", "win", "repetition", "perpetual-check", "limit"), "unexpected result")
+                  ("resign", "win", "mate", "repetition", "perpetual-check", "limit"), "unexpected result")
+            if reason in ("limit", "mate"):
+                check(len(moves) == len(start) + 200, "wrong final ply")
+                last = black if len(moves) % 2 else ("K" if black == "Y" else "Y")
+                check(winner == (last if reason == "mate" else "-"), "wrong last-move result")
+                if shared["script"] == BEFORE_LIMIT_FIX and reason == "limit":
+                    result = subprocess.run(["node", HERE / "match.cjs", "--check-limit"],
+                                            input=" ".join(moves), text=True, capture_output=True,
+                                            check=True, timeout=15).stdout.strip()
+                    check(result in ("mate", "limit"), "invalid adjudication")
+                    if result == "mate":
+                        print(f"game {len(lines)+1}: final ply mates, winner {last}", file=sys.stderr)
+                        winner, reason = last, result
             replies = int(reason in ("win", "resign"))
             if replies:
                 check(game["tail"][-1]["move"] == reason, "missing terminal command")

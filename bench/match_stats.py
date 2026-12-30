@@ -37,18 +37,18 @@ def parse_games(rows):
         expected = "Y" if number % 2 else "K"
         if first != expected:
             raise ValueError(f"line {number}: expected {expected} as first player")
-        if reason not in ("resign", "win", "perpetual-check", "repetition", "limit"):
+        if reason not in ("resign", "win", "mate", "perpetual-check", "repetition", "limit"):
             raise ValueError(f"line {number}: unexpected ending {reason!r}")
         draw = reason in ("repetition", "limit")
         if winner not in ("K", "Y", "-") or (winner == "-") != draw:
             raise ValueError(f"line {number}: invalid winner for {reason}")
         to_move = first if len(moves) % 2 == 0 else ("Y" if first == "K" else "K")
-        if reason in ("resign", "win") and (winner == to_move) != (reason == "win"):
+        if reason in ("resign", "mate", "win") and (winner == to_move) != (reason == "win"):
             raise ValueError(f"line {number}: winner contradicts side to move")
         if not re.fullmatch(r"[0-9]+", length) or not 0 < int(length) <= len(moves):
             raise ValueError(f"line {number}: invalid opening length")
         plies = len(moves) - int(length)
-        if plies > MAX_PLIES or (reason == "limit" and plies != MAX_PLIES):
+        if plies > MAX_PLIES or (reason in ("limit", "mate") and plies != MAX_PLIES):
             raise ValueError(f"line {number}: invalid game length for {reason}")
         for move in moves:
             if not MOVE.fullmatch(move) or move[:2] == move[2:4]:

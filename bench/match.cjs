@@ -8,7 +8,37 @@ const fs = require('node:fs');
 const { dirname, join, resolve, sep } = require('node:path');
 const { createInterface } = require('node:readline');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { Position } = require('tsshogi');
+const { Position, Square, handPieceTypes } = require('tsshogi');
+
+// On the final allowed ply there is no next "go" to elicit a resignation.
+// Check every legal evasion, including promotions and interpositions in hand.
+function matedAtLimit(position) {
+  if (!position.checked) return false;
+  const pieces = position.board.listSquaresByColor(position.color);
+  const drops = handPieceTypes.filter(type => position.hand(position.color).count(type));
+  for (const to of Square.all) {
+    for (const from of pieces) {
+      const move = position.createMove(from, to);
+      if (move && (position.isValidMove(move) || position.isValidMove(move.withPromote()))) return false;
+    }
+    for (const from of drops) {
+      const move = position.createMove(from, to);
+      if (move && position.isValidMove(move)) return false;
+    }
+  }
+  return true;
+}
+
+// Re-adjudicate an archived limit without changing the raw timing records.
+if (process.argv.length === 3 && process.argv[2] === '--check-limit') {
+  const position = new Position();
+  for (const text of fs.readFileSync(0, 'utf8').trim().split(/\s+/)) {
+    const move = position.createMoveByUSI(text);
+    if (!move || !position.isValidMove(move) || !position.doMove(move)) throw Error('Invalid move: ' + text);
+  }
+  console.log(matedAtLimit(position) ? 'mate' : 'limit');
+  return;
+}
 
 const [, , y, k, evalPath, output, shardArg, flag, msArg] = process.argv;
 if (!/^[0-3]$/.test(shardArg) ||
@@ -253,6 +283,10 @@ async function match(players, id) {
       break;
     }
     if (record()) break;
+    if (ply + 1 === maxPlies && matedAtLimit(board)) {
+      reason = 'mate';
+      winner = players[i].id;
+    }
   }
   console.log('match', id, history.length, winner, reason);
   return { id, first: players[side(0)].id, winner, reason, history, times, tail };
