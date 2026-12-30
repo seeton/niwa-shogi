@@ -2,9 +2,13 @@
 
 [shogiAI](https://github.com/koduma/shogiAI/tree/53efd2c9ad64065270b3d3310ea5284c87a4964a) をベースにした C++17 の将棋エンジンです。[USI 実行ファイル](src/main.cpp) と、iPhone版「棋譜の庭」で使う [C API](src/NiwaEngine.h) を収録しています。評価ファイルは別途用意してください。
 
+## 駒の取り合いと1手詰み
+
+ビルド22の後、駒を取ったり成ったりして自玉の守りが外れる場合の探索を修正しました。静止探索では静的評価で探索を打ち切る前に1手詰みを調べます。置換表に以前の探索結果があっても、今回の探索でその値を使って打ち切れない場合は詰みを調べ直します。[回帰テスト](tests/variations.cpp)で、駒取りと駒を取らない成りの両方について、初回と再探索を検証します。
+
 ## ビルド22の変更点
 
-iPhone版 1.2.0（ビルド22）に組み込んだ探索・局面評価処理と同じソースを使っています。ビルド11からの差分は `git diff build-11 build-22 -- src tests` で確認できます。
+iPhone版 1.2.0（ビルド22）に組み込んだ探索と局面評価のソースは [build-22](https://github.com/seeton/niwa-shogi/tree/build-22) です。ビルド11からの差分は `git diff build-11 build-22 -- src tests` で確認できます。
 
 - 角・飛車は成りを優先します。不成で王手がかかる場合や相手玉の近くに動く場合などは、不成も探索します。打ち歩詰めを避けるために角を成らない5手詰を[回帰テスト](tests/variations.cpp)に含めました。合法手生成や棋譜再生では、合法な不成をすべて残します。
 - 探索中は直近32手以内で、盤上の駒と手番が同じ局面を比較します。持ち駒だけを失う往復を避け、種類によって増減が混じる場合は優劣を決めません。千日手の判定には持ち駒まで一致した局面の出現回数を使います。
@@ -123,7 +127,7 @@ python3 bench/match_stats.py bench/results/games-100.usi --expected-pairs 50
 python3 bench/merge.py bench/results/series100 | cmp - bench/results/games-100.usi
 ```
 
-### 新しく100局試す
+### 両者とも1手0.14秒と1.4秒で各100局試す
 
 上のビルド手順に加え、macOS、Node.js 22 以降、tsshogi 2.3.4、別途用意したやねうら王 SFNN の実行ファイルを使います。評価フォルダには2つの評価ファイルと、`FV_SCALE 24` の1行を記載した `eval_options.txt` を用意します。次の例では現在の版で4グループを順次実行します。
 
@@ -132,15 +136,21 @@ set -e
 Y=/absolute/path/to/yaneuraou
 npm install --prefix build/js --no-save --ignore-scripts --no-audit --no-fund tsshogi@2.3.4
 export NODE_PATH="$PWD/build/js/node_modules"
-for i in 0 1 2 3
+for ms in 140 1400
 do
-  node bench/match.cjs "$Y" build/shogi_engine "$EVAL" build/match-01 "$i"
+  out="build/match-$ms"
+  for i in 0 1 2 3
+  do
+    node bench/match.cjs "$Y" build/shogi_engine "$EVAL" "$out" "$i" --ms "$ms"
+  done
+  python3 bench/merge.py "$out" --ms "$ms" > "$out.usi"
+  python3 bench/match_stats.py "$out.usi" --expected-pairs 50
 done
-python3 bench/merge.py build/match-01 > build/match-01.usi
-python3 bench/match_stats.py build/match-01.usi --expected-pairs 50
 ```
 
-各対局終了時に進捗を保存します。同じ条件と出力先で再実行すると完了済みの局をスキップします。条件や実行ファイルを変える場合は出力先も変えてください。実時間で制御するため、同じ条件でも手順や勝敗は変動します。
+`--ms` は両者共通の1手の時間です。対局と集計の両方で同じ値を指定します。省略時は従来の100ミリ秒です。50の開始局面を両条件で使い、各局面から先後交代で2局ずつ指します。集計時にエンジンごとの応答時間も出力します。
+
+各対局終了時に進捗を保存します。同じ条件と出力先で再実行すると完了済みの局をスキップします。条件や実行ファイルを変える場合は出力先も変えてください。実時間で制御するため、同じ条件でも手順や勝敗は変動します。対局プログラムの動作は `python3 bench/test_match.py` で確認できます。
 
 ## やねうら王との最初の32局
 

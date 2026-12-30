@@ -1614,17 +1614,11 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
     int stand_pat = -INF;
     if (!in_check) {
         stand_pat = (tt_eval != EVAL_NONE) ? tt_eval : evaluate(board, w.thread_id);
-        if (stand_pat >= beta) {
-            tt_store(board.hash(), req_tt_depth, stand_pat, BOUND_LOWER, MOVE_NONE, ply, stand_pat, w.thread_id == 0);
-            return stand_pat;
-        }
-        if (stand_pat > alpha) alpha = stand_pat;
 
-        // At a PV leaf a king escape or interposition can leave a quiet
-        // drop mate. Detect it without extending arbitrary quiet check trees.
-        const bool after_evasion = is_pv && !board.history_.empty() &&
-                                    board.history_.back().checkers_before;
-        if ((qply == 0 || after_evasion) && alpha < MATE_VALUE - (ply + 1)) {
+        // A capture can uncover a quiet drop mate at any depth. A TT hit that
+        // did not cut off (e.g. from an older search) cannot rule this out.
+        // Check before storing a stand-pat bound, even in a null window.
+        if (alpha < MATE_VALUE - (ply + 1)) {
             Move mate_m = MOVE_NONE;
             if (find_mate_1ply(board, &mate_m)) {
                 const int mscore = MATE_VALUE - (ply + 1);
@@ -1636,6 +1630,11 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
                 return mscore;
             }
         }
+        if (stand_pat >= beta) {
+            tt_store(board.hash(), req_tt_depth, stand_pat, BOUND_LOWER, MOVE_NONE, ply, stand_pat, w.thread_id == 0);
+            return stand_pat;
+        }
+        if (stand_pat > alpha) alpha = stand_pat;
     }
 
     ScoredMove* candidates = w.ply_move_buf.data() + static_cast<size_t>(std::clamp(ply, 0, MAX_PLY + 3)) * MoveList::MAX_MOVES;
@@ -2208,7 +2207,7 @@ TimeBudget compute_time_budget(int my_time_ms, int my_inc_ms, int byoyomi_ms,
     return {soft, hard};
 }
 
-int negamax(Board& board, int depth, int alpha, int beta, int ply) {
+int negamax(Board& board, int depth, int alpha, int beta, int ply, Move* first) {
     ensure_tt_initialized();
     ensure_workers_allocated(1);
     prepare_eval_threads(1);
@@ -2218,6 +2217,8 @@ int negamax(Board& board, int depth, int alpha, int beta, int ply) {
     }
     SearchWorker& w0 = *g_workers[0];
     const int res = search(w0, board, depth, alpha, beta, ply);
+    if (first) *first = ply >= 0 && ply < MAX_PLY && w0.pv_len[ply] > ply
+        ? w0.pv[ply][ply] : MOVE_NONE;
     w0.publish_counters();
     collect_search_stats(1);
     return res;

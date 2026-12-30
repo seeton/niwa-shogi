@@ -107,7 +107,7 @@ Move iterative_deepening_timed(Board& board, TimeBudget budget,
                                uint64_t go_nodes_limit = 0,
                                const std::vector<Move>& excluded_roots = {});
 
-// Single-depth negamax alpha-beta (exposed for testing)
-int negamax(Board& board, int depth, int alpha, int beta, int ply);
+// Single-depth test probe. A stand-pat result has no PV move.
+int negamax(Board& board, int depth, int alpha, int beta, int ply, Move* first = nullptr);
 
 SearchStats last_search_stats();

@@ -10,10 +10,13 @@ const { createInterface } = require('node:readline');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Position } = require('tsshogi');
 
-if (process.argv.length !== 7 || !/^[0-3]$/.test(process.argv[6])) {
-  throw Error('Usage: node bench/match.cjs YANEURAOU NIWA EVAL_DIR OUTPUT_DIR SHARD_0_TO_3');
+const [, , y, k, evalPath, output, shardArg, flag, msArg] = process.argv;
+if (!/^[0-3]$/.test(shardArg) ||
+    !(process.argv.length === 7 ||
+      (process.argv.length === 9 && flag === '--ms' && /^(100|140|1400)$/.test(msArg)))) {
+  throw Error('Usage: node bench/match.cjs YANEURAOU NIWA EVAL_DIR OUTPUT_DIR SHARD_0_TO_3 [--ms 100|140|1400]');
 }
-const [, , y, k, evalPath, output, shardArg] = process.argv;
+const playMs = Number(msArg ?? 100);
 const shard = Number(shardArg);
 const build = resolve(output);
 const run = join(build, 'shard-' + shard);
@@ -26,12 +29,11 @@ const options = 'Threads 1\nUSI_Hash 16\nBookFile no_book\nPvInterval 0\n';
 const allOpenings = fs.readFileSync(join(__dirname, 'openings-50.usi'), 'utf8').trim().split('\n');
 if (allOpenings.length !== 50 || new Set(allOpenings).size !== 50) throw Error('expected 50 openings');
 const openings = allOpenings.filter((_, i) => i % 4 === shard);
-const playMs = 100;
 const maxPlies = 200;
 const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 function directory(path) {
-  if (!fs.existsSync(path)) fs.mkdirSync(path);
+  fs.mkdirSync(path, { recursive: true });
   if (!fs.lstatSync(path).isDirectory()) throw new Error('Expected a local directory: ' + path);
 }
 
@@ -61,6 +63,36 @@ function lockTrial() {
   process.once('exit', () => fs.unlinkSync(lock));
 }
 
+// Publish a complete manifest once, even when multiple shards start at once.
+// A single output directory must never hold games from different trials.
+function checkTrial(inputs) {
+  const path = join(build, 'trial.json');
+  const data = JSON.stringify({ ...inputs, shard: undefined, openings: allOpenings }, null, 2) + '\n';
+  if (!fs.existsSync(path)) {
+    // Older runs only have individual shard manifests.
+    for (let i = 0; i < 4; i++) {
+      const old = join(build, 'shard-' + i, 'inputs.json');
+      if (!fs.existsSync(old)) continue;
+      const expected = { ...inputs, shard: i, openings: allOpenings.filter((_, j) => j % 4 === i) };
+      if (fs.readFileSync(old, 'utf8') !== JSON.stringify(expected, null, 2) + '\n') {
+        throw Error('Inputs changed. Choose a fresh trial ID to keep the previous results.');
+      }
+    }
+    const tmp = path + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, data, { flag: 'wx', flush: true });
+    try {
+      fs.linkSync(tmp, path);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    } finally {
+      fs.unlinkSync(tmp);
+    }
+  }
+  if (fs.readFileSync(path, 'utf8') !== data) {
+    throw Error('Inputs changed. Choose a fresh trial ID to keep the previous results.');
+  }
+}
+
 function prepare() {
   lockTrial();
   const library = dirname(require.resolve('tsshogi')) + sep;
@@ -74,6 +106,7 @@ function prepare() {
       name => [name, sha256(join(evalDir, name))])),
   };
   const manifest = join(run, 'inputs.json');
+  checkTrial(inputs);
   const data = JSON.stringify(inputs, null, 2) + '\n';
   if (fs.existsSync(manifest)) {
     if (fs.readFileSync(manifest, 'utf8') !== data) {

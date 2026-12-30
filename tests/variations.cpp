@@ -158,6 +158,47 @@ void check_bishop_mate() {
     REQUIRE(is_checkmate(b));
 }
 
+// At depth zero a capture or promotion can look profitable only because the
+// opponent's quiet mating reply is missing from the list of tactical moves.
+void check_exchange(const char* sfen, const char* unsafe, const char* reply) {
+    Board b = position(sfen);
+    const auto hash = b.hash();
+    const Move bad = usi_to_move(unsafe), mate = usi_to_move(reply);
+    REQUIRE(!b.in_check() && is_move_legal(b, bad, false));
+    b.do_move(bad);
+    REQUIRE(!b.in_check() && is_move_legal(b, mate, false));
+    b.do_move(mate);
+    REQUIRE(is_checkmate(b));
+    b.undo_move(mate);
+
+    // A stand-pat cutoff here used to hide the mate on the first visit.
+    search_clear_game_state();
+    const int stand = evaluate(b);
+    Move winning = MOVE_NONE;
+    REQUIRE(negamax(b, 0, stand - 1, stand, 0, &winning) == MATE_VALUE - 1);
+    REQUIRE(winning != MOVE_NONE && is_move_legal(b, winning, false));
+    b.do_move(winning);
+    REQUIRE(is_checkmate(b));
+    b.undo_move(winning);
+    b.undo_move(bad);
+
+    // Revisit that child from a new search with a null window. An old
+    // generation hit cannot supply a cutoff or replace the mate test.
+    const int a = evaluate(b);
+    Move narrow = bad;
+    negamax(b, 0, a, a + 1, 0, &narrow);
+    REQUIRE(narrow != bad);
+
+    search_clear_game_state();
+    for (int pass = 0; pass < 2; ++pass) {
+        Move selected = bad;
+        negamax(b, 0, -INF, INF, 0, &selected);
+        REQUIRE(selected != bad);
+        REQUIRE(selected == MOVE_NONE || is_move_legal(b, selected, false));
+        REQUIRE(b.hash() == hash && b.to_sfen() == sfen);
+    }
+}
+
 // Inspect every published depth. The original failures came and went as the
 // search deepened, so checking only the final best move would miss them.
 void check_search(Board& root) {
@@ -207,6 +248,11 @@ int main(int argc, char** argv) try {
     // Both captures mate immediately. The promoted version comes first.
     check_options(position("7nk/7p1/8G/5B3/9/9/9/9/4K4 b - 1"), "4d2b");
     check_bishop_mate();
+    // Both a fresh search and a second visit with a populated table.
+    check_exchange("4+Rnk2/5gg1+S/5p2p/5lg2/3P2P2/2P2P3/2S1+n2+BP/2+rL3K1/5+p1bL w G2SNL8Pn2p 172",
+                   "7h7g", "G*2a");
+    check_exchange("kns2R2l/8n/+B2pg2pp/2p1p1p2/3P2sP1/1SP1P1n2/1K2S1N1P/1b2G1R2/1+l6L w 2G2Pl5p 138",
+                   "8h7i+", "G*9b");
     for (auto sfen : {bishopPosition, pawnPosition}) {
         Board b = position(sfen);
         search_clear_game_state();

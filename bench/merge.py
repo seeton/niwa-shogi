@@ -6,6 +6,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+TIME_CONTROLS = (100, 140, 1400)
+# Only this fixed-budget runner produced the archived build-11/22 records.
+LEGACY_100MS = "8acaa12b1a01ab829b3bb166e3bb2c2a55d1f2c3ef6dce84038c6f9ac7147ba8"
 
 
 def check(ok, what):
@@ -13,13 +16,14 @@ def check(ok, what):
         raise ValueError(what)
 
 
-def load(root, shard, openings, shared):
+def load(root, shard, openings, shared, ms):
     folder = root / f"shard-{shard}"
     meta = json.loads((folder / "inputs.json").read_text())
     check(meta.pop("shard") == shard, "wrong shard index")
     check(meta.pop("openings") == openings[shard::4], "opening list changed")
-    check(meta["playMs"] == 100 and meta["maxPlies"] == 200, "wrong time or ply limit")
-    check(hashlib.sha256((HERE / "match.cjs").read_bytes()).hexdigest() == meta["script"],
+    check(meta["playMs"] == ms and meta["maxPlies"] == 200, "wrong time or ply limit")
+    check(meta["script"] == hashlib.sha256((HERE / "match.cjs").read_bytes()).hexdigest()
+          or (ms == 100 and meta["script"] == LEGACY_100MS),
           "runner changed since the trial")
     if not shared:
         shared.update(meta)
@@ -34,11 +38,16 @@ def load(root, shard, openings, shared):
     return [json.loads(row) for row in records]
 
 
-def merge(root):
+def merge(root, ms=100):
+    check(ms in TIME_CONTROLS, "unsupported time control")
     openings = (HERE / "openings-50.usi").read_text().splitlines()
     check(len(openings) == len(set(openings)) == 50, "expected 50 distinct openings")
     shared = {}
-    shards = [load(root, i, openings, shared) for i in range(4)]
+    shards = [load(root, i, openings, shared, ms) for i in range(4)]
+    trial = root / "trial.json"
+    if trial.exists():
+        check(json.loads(trial.read_text()) == {**shared, "openings": openings},
+              "trial manifest does not match the four shards")
     timings = [[], []]
     lines = []
     for index, opening in enumerate(openings):
@@ -74,4 +83,7 @@ def merge(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    print("\n".join(merge(parser.parse_args().root)))
+    parser.add_argument("--ms", type=int, choices=TIME_CONTROLS, default=100,
+                        help="required budget per move for both engines (default 100)")
+    args = parser.parse_args()
+    print("\n".join(merge(args.root, args.ms)))
