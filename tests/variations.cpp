@@ -109,6 +109,69 @@ void check_repetition() {
     REQUIRE(negamax(b, 2, -INF, INF, 0) > 0);
 }
 
+// A rule loss may be adjudicated on our check or on one of several replies.
+// In a forced loss even a legal move allowing mate must outrank the foul.
+void check_perpetual_choice(Board b, const char* check, const char* reply,
+                            const char* alternative, const char* mate) {
+    const Move bad = usi_to_move(check), good = usi_to_move(alternative);
+    REQUIRE(b.repetition_count() == 3 && b.repetition_result() == RepetitionResult::NONE);
+    Board line = b;
+    play(line, check);
+    REQUIRE(line.in_check());
+    if (reply) {
+        REQUIRE(line.repetition_count() == 3 && line.repetition_result() == RepetitionResult::NONE);
+        MoveList evasions;
+        generate_legal_moves(line, evasions);
+        REQUIRE(evasions.size() > 1);
+        play(line, reply);
+    }
+    REQUIRE(line.repetition_count() == 4);
+    REQUIRE(line.repetition_result() == (reply ? RepetitionResult::SIDE_TO_MOVE_LOSES
+                                                : RepetitionResult::SIDE_TO_MOVE_WINS));
+    line = b;
+    play(line, alternative);
+    REQUIRE(line.repetition_result() == RepetitionResult::NONE);
+    play(line, mate);
+    REQUIRE(is_checkmate(line));
+
+    MoveList legal;
+    generate_legal_moves(b, legal);
+    std::vector<Move> excluded;
+    for (Move m : legal) if (m != bad && m != good) excluded.push_back(m);
+    REQUIRE(legal.size() == int(excluded.size()) + 2);
+    const auto hash = b.hash();
+    search_clear_game_state();
+    for (int pass = 0; pass < 2; ++pass) {
+        SearchInfo last;
+        const Move best = iterative_deepening_timed(b, {0,0}, [&](const SearchInfo& info) {
+            last = info;
+        }, {}, 4, 20000, excluded);
+        REQUIRE(best == good);
+        REQUIRE(last.score_is_mate && last.score_mate == -2);
+        REQUIRE(last.pv.size() == 2 && last.pv.front() == good);
+        line = b;
+        for (Move m : last.pv) {
+            REQUIRE(is_move_legal(line, m, line.in_check()));
+            line.do_move(m);
+        }
+        REQUIRE(is_checkmate(line));
+        REQUIRE(b.hash() == hash && b.repetition_count() == 3);
+    }
+}
+
+void check_perpetual_choices() {
+    Board b = position("l5k1l/1r3P3/3g1p+B2/p3p1p1p/PNP2S1P1/rSG3P1P/N1p+pP4/K1s3G2/L3s3L w BG2N3Pp 116");
+    play(b, "7h8i 9h8g 8i7h 8g9h 7h8i 9h8g 8i7h 8g9h 7h8i 9h8g");
+    check_perpetual_choice(b, "8i7h", "8g9h", "7g7h", "G*3b");
+    b = position("1n5kl/7r1/2pgp1n2/6+B1p/l2NLp1p1/1SP1P3P/1P1g1PS2/6pR1/3K1b1NL b 2S2g7p 89");
+    play(b, "3d4c 2a1b 4c3d 1b2a 3d4c 2a1b 4c3d 1b2a 3d4c 2a1b");
+    check_perpetual_choice(b, "4c3d", "1b2a", "7f7e", "G*6h");
+    // Start the same cycle one ply later. Our check itself now ends the game.
+    b = position("1n5kl/7r1/2pgp+Bn2/8p/l2NLp1p1/1SP1P3P/1P1g1PS2/6pR1/3K1b1NL w 2S2g7p 90");
+    play(b, "2a1b 4c3d 1b2a 3d4c 2a1b 4c3d 1b2a 3d4c 2a1b 4c3d 1b2a");
+    check_perpetual_choice(b, "3d4c", nullptr, "7f7e", "G*6h");
+}
+
 void check_options(Board b, const std::string& move) {
     MoveList legal;
     generate_legal_moves(b, legal);
@@ -243,6 +306,7 @@ int main(int argc, char** argv) try {
     search_clear_game_state();
     check_history();
     check_repetition();
+    check_perpetual_choices();
     check_options(position(bishopPosition), "6g8i");
     check_options(position("4k4/9/1n7/9/1R7/9/9/9/K8 b - 1"), "8e8c");
     // Both captures mate immediately. The promoted version comes first.

@@ -217,9 +217,10 @@ struct alignas(16) SearchWorker {
     uint64_t aspiration_fail_high = 0;
     uint64_t countermove_hits = 0;
     uint64_t repetition_sensitive_tt_skips = 0;
-    // A bound derived from a hand comparison applies only along this path.
-    // A snapshot at entry also covers re-searches at the same ply.
-    uint64_t hand_cutoffs = 0;
+    // Bounds based on repetitions or hand comparisons depend on this path.
+    // Only compare snapshots within one search. An independent beta cutoff
+    // may roll back dependencies introduced by discarded siblings.
+    uint64_t path_cutoffs = 0;
     uint64_t checking_move_selectivity_skips = 0;
     uint64_t continuation_history_updates = 0;
     uint64_t continuation_history_ordering_uses = 0;
@@ -1125,7 +1126,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
 inline int hand_cutoff(SearchWorker& w, Board& board, int ply) {
     const int dominance = board.hand_dominance(ply);
     if (!dominance) return 0;
-    ++w.hand_cutoffs;
+    ++w.path_cutoffs;
     // A previously available interposition might have used our last drop.
     if (dominance < 0 && board.in_check() && is_checkmate(board))
         return -(MATE_VALUE - ply);
@@ -1173,12 +1174,13 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     // 1. Repetition & perpetual-check detection
     bool repetition_sensitive = false;
     const RepetitionResult repetition = board.repetition_result(&repetition_sensitive);
+    if (repetition != RepetitionResult::NONE) ++w.path_cutoffs;
     if (repetition == RepetitionResult::DRAW) return 0;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_WINS)  return RULE_WIN;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_LOSES) return -RULE_WIN;
     if (board.niwa_can_declare_win()) return RULE_WIN;
     if (const int result = hand_cutoff(w, board, ply)) return result;
-    const auto prior_hand_cutoffs = w.hand_cutoffs;
+    const auto prior_path_cutoffs = w.path_cutoffs;
 
     // 2. Mate distance pruning (guarded for synthetic test windows outside mate range)
     if (ply > 0 && alpha < MATE_VALUE && beta > -MATE_VALUE) {
@@ -1312,9 +1314,8 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
                     if (g_stop.load(std::memory_order_relaxed)) return 0;
                     if (verify_score >= beta && !is_mate_score(verify_score)) {
                         ++w.threshold_cutoffs;
-                        if (w.hand_cutoffs == prior_hand_cutoffs)
-                            tt_store(board.hash(), depth, verify_score, BOUND_LOWER,
-                                     MOVE_NONE, ply, static_eval, w.thread_id == 0);
+                        // The verification search already handles its own TT
+                        // entry at depth - R. Never promote it to full depth.
                         return verify_score;
                     }
                 }
@@ -1354,6 +1355,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     const int  futility_limit = use_futility ? (static_eval + 100 + 135 * depth) : INF;
     const int  lmp_threshold  = improving ? (4 + depth * depth) : (3 + depth * depth * 3 / 4);
 
+    const auto before_moves = w.path_cutoffs;
     MovePicker picker(w, board, hash_move, ply, in_check, prev1_ctx, prev2_ctx);
     Move best_move  = MOVE_NONE;
     int  best_score = -INF;
@@ -1430,6 +1432,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
         tt_prefetch(board.hash());
 
         int score;
+        const auto before_child = w.path_cutoffs;
         const int new_depth = depth - 1 + extension;
 
         if (searched_count == 0) {
@@ -1516,6 +1519,9 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
         if (best_score > alpha) {
             alpha = best_score;
             if (alpha >= beta) {
+                // This child alone proves the lower bound. Earlier siblings
+                // need not invalidate it if the cutoff itself was independent.
+                if (before_child == w.path_cutoffs) w.path_cutoffs = before_moves;
                 ++w.beta_cutoffs;
                 if (!is_tactical) {
                     record_killer(w, ply, m);
@@ -1550,7 +1556,7 @@ int search(SearchWorker& w, Board& board, int depth, int alpha, int beta, int pl
     BoundType bound = BOUND_EXACT;
     if (best_score <= original_alpha)     bound = BOUND_UPPER;
     else if (best_score >= original_beta) bound = BOUND_LOWER;
-    if (!repetition_sensitive && excluded_move == MOVE_NONE && w.hand_cutoffs == prior_hand_cutoffs) {
+    if (!repetition_sensitive && excluded_move == MOVE_NONE && w.path_cutoffs == prior_path_cutoffs) {
         tt_store(board.hash(), depth, best_score, bound, best_move, ply, static_eval, w.thread_id == 0);
     }
     return best_score;
@@ -1567,12 +1573,13 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
 
     bool repetition_sensitive = false;
     const RepetitionResult repetition = board.repetition_result(&repetition_sensitive);
+    if (repetition != RepetitionResult::NONE) ++w.path_cutoffs;
     if (repetition == RepetitionResult::DRAW) return 0;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_WINS)  return RULE_WIN;
     if (repetition == RepetitionResult::SIDE_TO_MOVE_LOSES) return -RULE_WIN;
     if (board.niwa_can_declare_win()) return RULE_WIN;
     if (const int result = hand_cutoff(w, board, ply)) return result;
-    const auto prior_hand_cutoffs = w.hand_cutoffs;
+    const auto prior_path_cutoffs = w.path_cutoffs;
 
     if (ply >= MAX_PLY - 2) return evaluate(board, w.thread_id);
 
@@ -1737,6 +1744,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         if (ply < MAX_PLY) w.move_ctx_stack[ply] = move_ctx_key(board, us, m);
         board.do_move(m);
         tt_prefetch(board.hash());
+        const auto before_child = w.path_cutoffs;
         const int score = -quiescence(w, board, -beta, -alpha, ply + 1, qply + 1);
         board.undo_move(m);
 
@@ -1760,6 +1768,8 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
         if (best_score > alpha) {
             alpha = best_score;
             if (alpha >= beta) {
+                // As in the main search, only the cutoff child is needed.
+                if (before_child == w.path_cutoffs) w.path_cutoffs = prior_path_cutoffs;
                 ++w.beta_cutoffs;
                 break;
             }
@@ -1772,7 +1782,7 @@ int quiescence(SearchWorker& w, Board& board, int alpha, int beta, int ply, int 
     BoundType bound = BOUND_EXACT;
     if (best_score <= original_alpha)     bound = BOUND_UPPER;
     else if (best_score >= original_beta) bound = BOUND_LOWER;
-    if (!repetition_sensitive && !selective_leaf && w.hand_cutoffs == prior_hand_cutoffs)
+    if (!repetition_sensitive && !selective_leaf && w.path_cutoffs == prior_path_cutoffs)
         tt_store(board.hash(), req_tt_depth, best_score, bound, best_move, ply,
                  in_check ? EVAL_NONE : stand_pat, w.thread_id == 0);
     return best_score;
@@ -1909,7 +1919,7 @@ void run_worker_iterative_deepening(
 
         int  current_score = -INF;
         Move current_best  = MOVE_NONE;
-        const auto prior_hand_cutoffs = w.hand_cutoffs;
+        const auto prior_path_cutoffs = w.path_cutoffs;
 
         while (!g_stop.load(std::memory_order_relaxed)) {
             int alpha = alpha_bound;
@@ -2048,7 +2058,7 @@ void run_worker_iterative_deepening(
                !g_highest_completed_depth.compare_exchange_weak(
                    prev_global_d, depth, std::memory_order_relaxed, std::memory_order_relaxed)) {}
 
-        if (!g_restricted_root && !root_repeated && w.hand_cutoffs == prior_hand_cutoffs &&
+        if (!g_restricted_root && !root_repeated && w.path_cutoffs == prior_path_cutoffs &&
             (is_main || depth >= prev_global_d)) {
             tt_store(board.hash(), depth, current_score, BOUND_EXACT, best_move, 0, EVAL_NONE, is_main);
         }
@@ -2228,6 +2238,23 @@ SearchStats last_search_stats() {
     return g_last_stats;
 }
 
+// Called just after our check. The fourth occurrence may be reached on
+// the check itself, or the defender may be able to claim it by replying.
+static bool loses_by_perpetual_check(Board& b) {
+    const auto result = b.repetition_result();
+    if (result != RepetitionResult::NONE)
+        return result == RepetitionResult::SIDE_TO_MOVE_WINS;
+    MoveList replies;
+    generate_legal_moves(b, replies);
+    for (Move reply : replies) {
+        b.do_move(reply);
+        const bool loses = b.repetition_result() == RepetitionResult::SIDE_TO_MOVE_LOSES;
+        b.undo_move(reply);
+        if (loses) return true;
+    }
+    return false;
+}
+
 Move iterative_deepening_timed(Board& board, TimeBudget budget,
                                const std::function<void(const SearchInfo&)>& info_cb,
                                const std::function<void()>& started_cb,
@@ -2253,6 +2280,25 @@ Move iterative_deepening_timed(Board& board, TimeBudget budget,
         return MOVE_NONE;
     }
 
+    // A rule loss is scored separately from mate, so ordinary score ordering
+    // would prefer an illegal perpetual check to being mated. When possible,
+    // reject it before selecting even the fallback move for a timed search.
+    // Three cycles require at least 12 plies, including our move and its reply.
+    const auto n = board.history_.size();
+    if (n >= 10 && board.history_[n - 2].gave_check && root_moves_list.size() > 1) {
+        auto end = std::stable_partition(root_moves_list.begin(), root_moves_list.end(), [&](Move m) {
+            if (!move_gives_check(board, m)) return true;
+            board.do_move(m);
+            const bool loses = loses_by_perpetual_check(board);
+            board.undo_move(m);
+            return !loses;
+        });
+        if (end != root_moves_list.begin() && end != root_moves_list.end()) {
+            root_moves_list.size_ = static_cast<int>(end - root_moves_list.begin());
+            g_restricted_root = true;
+        }
+    }
+
     SearchWorker& w0 = *g_workers[0];
     const Color us = board.side_to_move();
 
@@ -2268,8 +2314,8 @@ Move iterative_deepening_timed(Board& board, TimeBudget budget,
     for (int i = 0; i < root_moves_list.size(); ++i) {
         Move m = root_moves_list[i];
         if (prefer_promotion(board, m) &&
-            std::find(excluded_roots.begin(), excluded_roots.end(),
-                      make_promote_move(from_sq(m), to_sq(m))) == excluded_roots.end()) continue;
+            std::find(root_moves_list.begin(), root_moves_list.end(),
+                      make_promote_move(from_sq(m), to_sq(m))) != root_moves_list.end()) continue;
         // Test even distant checking drops before a short search can time out.
         if (move_gives_check(board, m)) {
             board.do_move(m);
